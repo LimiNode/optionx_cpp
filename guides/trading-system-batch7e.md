@@ -1,6 +1,7 @@
 # Trading System 7E-0: Durable Delivery And Bounded Recovery
 
-Status: proposed contract for independent review, not a production runtime.
+Status: approved 7E-0 design, not a production runtime. The separate
+[7E-A implementation slice](trading-system-batch7e-a.md) is Draft for review.
 7E-A (outbox) and 7E-B (recovery indexes) require separate code PRs. No new
 message bus, DB engine, execution manager or scheduler is proposed.
 
@@ -26,7 +27,7 @@ TS schema is version 1. Tables: `ts_journal`, `ts_journal_ids`, `ts_intents`,
 `ts_mm_state`, `ts_sequences`. The transaction spans this environment, not
 arbitrary TradeRecordDB calls placed inside an external guard.
 
-No durable notification outbox, consumer ACK ledger or delivery cursor exists.
+At the 7E-0 baseline no durable outbox, ACK ledger or delivery cursor existed.
 Callback acceptance is only in-memory acceptance. Lost observations before
 receipt commit need reconciliation; an outbox cannot recreate broker evidence
 never persisted. Commit followed by crash before completion/notification must
@@ -47,7 +48,7 @@ all observers saw it. Projection lag has a typed health diagnostic. Whether it
 blocks admission is explicit host policy; canonical evidence and uncertain risk
 remain intact regardless. No ACK authorizes freeing an unresolved reservation.
 
-## Proposed 7E-A Contract
+## 7E-A Contract Baseline
 
 Add minimal outbox tables in the existing TS environment. Eligible physical
 and logical transitions append their notifications inside their own UOW or

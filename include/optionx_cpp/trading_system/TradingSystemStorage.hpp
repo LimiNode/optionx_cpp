@@ -7,6 +7,7 @@
 
 #include "RiskAdmission.hpp"
 #include "SeriesProgression.hpp"
+#include "DurableNotification.hpp"
 
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <nlohmann/json.hpp>
@@ -991,7 +992,9 @@ public:
           m_group_settlement_index(m_connection, "ts_group_settlement_index"),
           m_valuation_resolutions(m_connection, "ts_valuation_resolutions"),
           m_series(m_connection, "ts_series"), m_mm_state(m_connection, "ts_mm_state"),
-          m_sequences(m_connection, "ts_sequences") {
+          m_sequences(m_connection, "ts_sequences"),
+          m_outbox(m_connection, "ts_outbox"), m_outbox_pending(m_connection, "ts_outbox_pending"),
+          m_outbox_acks(m_connection, "ts_outbox_acks"), m_outbox_meta(m_connection, "ts_outbox_meta") {
         audit_admission_scope_index();
     }
 
@@ -1207,6 +1210,12 @@ public:
     class UnitOfWork;
     UnitOfWork begin();
 
+    /// \brief Bounded per-consumer page; no transaction survives the return.
+    StorageCollectionResult<DurableNotification> pending_notifications(
+        const std::string& consumer, std::size_t max_items = notification_page_max_items,
+        std::size_t max_bytes = notification_page_max_bytes) const;
+    StorageReadResult<DurableNotification> notification(const std::string& id) const;
+
     /// \brief Full startup/maintenance comparison against canonical facts.
     StorageResult audit_admission_scope_index();
 
@@ -1234,11 +1243,15 @@ private:
     mutable mdbxc::KeyValueTable<std::string, std::string> m_series;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_mm_state;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_sequences;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_pending;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_acks;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_meta;
     mutable std::mutex m_write_mutex;
     bool m_admission_scope_index_verified = true;
 
     static mdbxc::Config normalize_config(mdbxc::Config config) {
-        if (config.max_dbs < 18) config.max_dbs = 18;
+        if (config.max_dbs < 24) config.max_dbs = 24;
         return config;
     }
 
@@ -1353,6 +1366,11 @@ public:
 
     /// \brief Marks a failed staged transition uncommittable, including its earlier writes.
     StorageResult reject(StorageResult result) { return fail(std::move(result)); }
+
+    /// \brief Durable opt-in for new transitions only; no implicit legacy backfill.
+    StorageResult register_history_consumer(const std::string& source_namespace, const std::string& consumer);
+    /// \brief Caller supplies the receipt only after target commit; never broker execution.
+    StorageResult acknowledge_notification(const ProjectionReceipt& receipt);
 
     StorageResult append_journal(const JournalEvent& event) {
         if (event.event_type == "GROUP_COMPLETION") {
@@ -2150,6 +2168,11 @@ public:
             const auto physical_result = put_physical_trade(
                 *transition.physical_trade, transition.expected_physical_trade_revision);
             if (physical_result.kind != StorageResultKind::APPLIED) return physical_result;
+            const auto notification = append_notification(transition.journal,
+                "PHYSICAL_SETTLEMENT_CONFIRMED", nlohmann::json{
+                    {"settlement", detail::settlement_record_to_json(persisted)},
+                    {"physical_trade", detail::physical_trade_to_json(*transition.physical_trade)}});
+            if (!notification.succeeded()) return notification;
             return persisted.logical_outcome_ready
                 ? StorageResult{StorageResultKind::APPLIED, {}}
                 : StorageResult{StorageResultKind::PENDING_VALUATION,
@@ -2256,6 +2279,20 @@ public:
                 result.kind != StorageResultKind::APPLIED) return result;
             if (auto result = clear_group_scope_index(*completion);
                 result.kind != StorageResultKind::APPLIED) return result;
+            // Reference immutable canonical roster/evidence, not a copy of growing series history.
+            const auto roster_bytes = m_storage.m_rosters.find(
+                std::to_string(persisted.settlement.execution_group_id), m_transaction);
+            const auto notification = append_notification(*completion, "EXECUTION_GROUP_COMPLETED",
+                nlohmann::json{{"group_id", persisted.settlement.execution_group_id},
+                    {"intent_id", persisted.settlement.intent_id}, {"outcome", completion->payload},
+                    {"roster_key", std::to_string(persisted.settlement.execution_group_id)},
+                    {"roster_digest", detail::notifications::digest(*roster_bytes)},
+                    {"terminal_evidence_index", std::to_string(persisted.settlement.execution_group_id)},
+                    {"series_id", transition.series->series.series_id},
+                    {"series_revision", transition.series->series.state_revision},
+                    {"mm_instance_id", transition.money_management->module_instance_id},
+                    {"mm_revision", transition.money_management->state_revision}});
+            if (!notification.succeeded()) return notification;
             return {StorageResultKind::APPLIED, {}};
         } catch (const std::exception& error) {
             return fail({StorageResultKind::STORAGE_ERROR, error.what()});
@@ -3427,6 +3464,8 @@ private:
     }
 
     TradingSystemStorage& m_storage;
+    StorageResult append_notification(const JournalEvent& event, const std::string& type,
+                                     const nlohmann::json& payload);
     std::unique_lock<std::mutex> m_write_lock;
     mdbxc::Transaction m_transaction;
     bool m_failed = false;
@@ -3452,5 +3491,7 @@ inline StorageResult TradingSystemStorage::audit_admission_scope_index() {
 }
 
 } // namespace optionx::trading_system
+
+#include "detail/DurableNotification.ipp"
 
 #endif // OPTIONX_HEADER_TRADING_SYSTEM_STORAGE_HPP_INCLUDED
