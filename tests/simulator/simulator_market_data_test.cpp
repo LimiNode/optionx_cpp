@@ -177,6 +177,34 @@ TEST_F(MarketFeed, SameTimestampReturnDeterminesSettlementOutcome) {
     EXPECT_EQ(result->close_quote->price_units, 10100);
     EXPECT_EQ(simulator.account().balance_minor, 100750);
 }
+TEST(SimulatorQuoteBookTest, DeduplicationUsesLastValuePerTimestampAndReadyEpoch) {
+    auto book = std::make_shared<SimulatorQuoteBook>(32, 1);
+    const auto generation = book->bind("EURUSD", 100);
+    book->accept(generation, true);
+    ASSERT_TRUE(book->status(generation, true, 100));
+    auto observe = [&](std::int64_t source, std::int64_t receive, std::int64_t price) {
+        SimulatorTick tick{"EURUSD", source, price}; tick.received_ms = receive;
+        return book->observe(generation, std::move(tick));
+    };
+    auto at = [&](std::int64_t time, std::int64_t price, std::size_t observation) {
+        const auto result = book->select("EURUSD", time);
+        ASSERT_TRUE(result.quote);
+        EXPECT_EQ(result.quote->price_units, price);
+        EXPECT_EQ(result.quote->observation_id, observation);
+    };
+    ASSERT_TRUE(observe(100, 100, 10000)); at(100, 10000, 2);
+    ASSERT_TRUE(observe(100, 101, 10000)); at(101, 10000, 2); // A -> A
+    ASSERT_TRUE(observe(100, 102, 10100)); at(102, 10100, 3);
+    ASSERT_TRUE(observe(100, 103, 10100)); at(103, 10100, 3); // A -> B -> B
+    ASSERT_TRUE(observe(99, 104, 9000)); at(104, 10100, 3); // Older source arrives later.
+    ASSERT_TRUE(observe(100, 104, 10000)); at(104, 10000, 5); // A -> B -> A
+    ASSERT_TRUE(observe(99, 104, 8000)); at(104, 10000, 5);
+    ASSERT_TRUE(observe(100, 104, 10200)); at(104, 10200, 7); // Same receive time.
+    at(102, 10100, 3); // Later receives cannot repaint an earlier as-of query.
+    ASSERT_TRUE(book->status(generation, false, 105));
+    ASSERT_TRUE(book->status(generation, true, 106));
+    ASSERT_TRUE(observe(100, 107, 10200)); at(107, 10200, 10); // New READY epoch.
+}
 TEST_F(MarketFeed, PricesHaveAnExplicitSideAndFixedScale) {
     for (const auto side : {SimulatorPriceSide::BID, SimulatorPriceSide::ASK,
                            SimulatorPriceSide::MID, SimulatorPriceSide::REFERENCE}) {

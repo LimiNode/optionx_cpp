@@ -83,8 +83,9 @@ alternatives require a separately reviewed extension, not hidden defaults.
 - Provider `Tick::received_ms` is retained as metadata only. It cannot move an
   observation backwards in the simulator's decision clock.
 - Choose the latest eligible source timestamp, then the last accepted distinct
-  observation at that timestamp. Exact source-time/price duplicates within a
-  READY epoch are suppressed. Older arrivals cannot regress a newer quote.
+  observation at that timestamp. A repeat is suppressed only when the last
+  accepted value for that source timestamp in the READY epoch already matches.
+  A -> B -> A retains the final A. Older arrivals cannot regress a newer quote.
 - Freshness is source age at the event, inclusive of the configured maximum.
   Both the binding and core age limits apply; the stricter wins. Defaults are
   zero age, requiring the exact timestamp.
@@ -146,7 +147,7 @@ active-symbol count is intentionally retained. This benchmark does not measure
 network latency or claim Router-feed throughput.
 
 Local Windows verification: MSVC 19.44 Debug and MinGW GCC 15.2 Release pass
-21 SIM-3, 22 existing core and 13 policy tests, plus both strict C++17
+24 SIM-3, 22 existing core and 13 policy tests, plus both strict C++17
 consumers. Both compilers' Release fixture examples and execution benchmarks
 pass. One machine/load-specific Release measurement, including callbacks:
 
