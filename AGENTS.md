@@ -26,6 +26,8 @@
   ledger, immutable policy snapshots, fixtures, result queries and examples.
 - [Simulator market data](guides/simulator-market-data.md) - SIM-3: scoped Router
   binding, owner receive time, strict as-of quotes and unresolved exposure.
+- [Simulator multi-source contract](guides/simulator-market-data-multisource.md) -
+  SIM-3C design-only source priority, fallback, provenance and expiry evidence.
 - [Platform API guide](guides/platform-api-guide.md) - практический справочник
   по платформам, модулям, событиям, DTO, storage и bridge API.
 - [API and header contracts](guides/api-and-header-contracts.md) - публичный
