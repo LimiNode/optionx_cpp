@@ -127,6 +127,117 @@ without claiming that the real mirror is complete. An in-memory dedup set or a
 TS ACK before target commit is not a substitute. Deleting a projection requires
 an explicit rebuild generation; old ACKs cannot silently hide missing history.
 
+## Minimum 7E-A Contract
+
+The first mandatory durable consumer is a logical trading-history projection
+consumer. It is deliberately narrower than the eventual `TradeRecordDB`
+integration. The real `TradeRecordDB` target-side receipt, its transaction
+extension and legacy-record migration remain a separate approval gate.
+
+### Consumer identity and event scope
+
+`consumer_id` identifies a stable logical dataset and projection namespace, not
+a process, thread, queue object or deployment attempt. A restart of the same
+projection uses the same identity; an intentionally rebuilt projection uses a
+new rebuild generation and must state which source range it covers. Consumer
+IDs are UTF-8, non-empty, at most 128 bytes, and are validated against the
+allow-listed projection configuration before delivery.
+
+The initial outbox publishes only these canonical transition facts:
+
+1. `PHYSICAL_SETTLEMENT_CONFIRMED`: one immutable physical settlement with
+   native money, account/risk binding, operation/group/trade identity and all
+   persisted valuation evidence required by the projection.
+2. `EXECUTION_GROUP_COMPLETED`: one atomically completed logical group with
+   its immutable roster reference, terminal physical evidence, series/MM
+   revision and logical outcome facts.
+
+These notifications are facts for projection and history export. They never
+call broker submission, retry a request, release unresolved risk, or replace
+the existing canonical group-completion transition.
+
+### Envelope, identity and limits
+
+The first envelope schema is `optionx.ts.notification/v1`. Its serialized
+identity is the length-prefixed UTF-8 tuple:
+
+```text
+(schema_id, envelope_version, consumer_id, canonical_event_type,
+ canonical_event_key, canonical_event_revision)
+```
+
+`notification_id` is the deterministic encoding of that tuple. Delivery
+attempts never allocate a new ID. The envelope also carries the canonical event
+reference, aggregate revision, payload type/version, exact payload byte length
+and a versioned digest of canonical payload bytes. Canonical payload encoding
+uses UTF-8, stable field ordering and explicit integer/string representations;
+locale, current settings, current FX and binary floating-point formatting are
+not allowed to alter a replayed payload. Duplicate delivery must match the
+full identity, schema, revision, length, digest and immutable payload bytes.
+Any mismatch is `CONFLICT`, never a second event.
+
+The initial bounded transport contract is:
+
+| Item | Limit |
+| --- | ---: |
+| Serialized envelope, including payload | 16 KiB |
+| `consumer_id` | 128 bytes |
+| One delivery page | 64 events and 1 MiB, whichever comes first |
+| One event payload | Must fit inside the 16 KiB envelope limit |
+
+The limits apply before MDBX append and before a page is handed to a consumer.
+Overflow, invalid UTF-8, unsupported schema, serialization failure or digest
+failure aborts the containing UOW and leaves no partial canonical transition or
+outbox record. Measurements may propose a larger versioned limit before code;
+7E-A must not silently raise these values.
+
+### Atomic append and target receipt
+
+For an eligible transition, the owner validates and serializes the immutable
+envelope before committing the same MDBX UOW as the canonical transition:
+
+```text
+validate bindings and revisions
+  -> serialize and bound the envelope
+  -> append canonical fact and notification
+  -> commit one MDBX UOW
+```
+
+Any failure aborts the entire UOW. An after-commit enqueue is not a substitute.
+The notification references an already durable canonical event; it is not an
+independent authority to invent financial state.
+
+The consumer applies the event outside the TS write transaction. Its durable
+target receipt must be committed with the target projection itself and contain
+at least: source namespace, `notification_id`, canonical event reference,
+schema/payload version, canonical revision, payload digest, target projection
+revision and a target-application receipt ID. `APPLIED` and equal replay
+`DUPLICATE` can be acknowledged only after that target commit. A stale revision,
+identity collision, digest mismatch or target receipt conflict is `CONFLICT`.
+`UNSUPPORTED` and `CONFLICT` remain pending with diagnostics; neither is an ACK
+and neither deletes canonical or pending evidence.
+
+The 7E-A offline consumer may implement this receipt contract in a small
+durable fake using the existing storage environment. It must not claim that the
+real `TradeRecordDB` mirror is complete. A TS ACK before target commit, an
+in-memory deduplication set or unconditional target upsert is insufficient.
+
+### Delivery and crash invariants
+
+The owner reads at most one bounded page, closes its read transaction, invokes
+the consumer, then records an ACK in a new UOW. `RETRY` leaves the same
+notification pending. A crash after target commit and before ACK redelivers the
+same envelope; the target returns `DUPLICATE` without another financial effect,
+then the ACK may be committed. A crash during ACK leaves it either absent or
+durably present. Shutdown before ACK never invents success. UI hints remain
+best-effort and do not require this ACK path.
+
+Required 7E-A fault tests cover append validation/abort, canonical commit
+before delivery, target failure before commit, target commit before ACK, ACK
+commit interruption, replay after restart, conflicting payload, unsupported
+version, page/byte limits, independent consumer identities and shutdown during
+delivery. No test may invoke a real or demo broker.
+
 ## Restart Order
 
 1. Validate schemas and migration/index generation; keep admission closed for
@@ -212,6 +323,8 @@ Keep 7E-B separate from 7E-A.
 
 - Approve consumer identities, required/UI distinction and payload budgets
   before 7E-A. No exactly-once claim across independent environments.
+- The minimum 7E-A contract above is the agreed first implementation slice;
+  the real TradeRecordDB receipt remains a separate compatibility gate.
 - Review real TradeRecordDB receipt compatibility separately; a fake consumer
   does not settle this decision.
 - Approve index trust/checkpoint and legacy migration policy before 7E-B.
