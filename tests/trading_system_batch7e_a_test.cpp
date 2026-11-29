@@ -78,7 +78,8 @@ void settle(ts::TradingSystemStorage& s, std::uint64_t offset = 0) {
 void corrupt(ts::TradingSystemStorage& s, const std::string& table, const std::string& key, const std::string& bytes) {
     mdbxc::KeyValueTable<std::string, std::string> rows(s.connection(), table);
     auto txn = s.connection()->transaction(mdbxc::TransactionMode::WRITABLE);
-    rows.insert_or_assign(table == "ts_outbox" ? n::storage_key(key) : key, bytes, txn); txn.commit();
+    rows.insert_or_assign((table == "ts_outbox" || table == "ts_outbox_acks")
+        ? n::storage_key(key) : key, bytes, txn); txn.commit();
 }
 ts::ProjectionReceipt receipt(const ts::DurableNotification& e) {
     return {e.source_namespace, e.consumer_id, e.notification_id, e.bytes,
@@ -224,6 +225,15 @@ TEST(TradingSystemBatch7EA, ConflictingAckCannotDeletePending) {
     { auto u = s.begin(); EXPECT_EQ(u.acknowledge_notification(r).kind, Kind::CONFLICT); EXPECT_FALSE(u.commit().succeeded()); }
     EXPECT_EQ(s.pending_notifications("history.v1").values.size(), 1U);
 }
+TEST(TradingSystemBatch7EA, CorruptAckBindingFailsClosedInsteadOfHidingPendingEvidence) {
+    Database db; ts::TradingSystemStorage s(db.config()); seed(s); enable(s); settle(s);
+    const auto e = s.pending_notifications("history.v1").values.at(0);
+    corrupt(s, "ts_outbox_acks", e.notification_id, nlohmann::json{
+        {"source_namespace", e.source_namespace}, {"consumer_id", e.consumer_id},
+        {"notification_id", "other"}, {"envelope_bytes", e.bytes},
+        {"target_receipt_id", "receipt"}, {"target_revision", 1}}.dump());
+    EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
+}
 TEST(TradingSystemBatch7EA, UnsupportedAndConflictingTargetPayloadsNeverAck) {
     Database db, target; ts::TradingSystemStorage s(db.config()); seed(s); enable(s); settle(s);
     const auto e = s.pending_notifications("history.v1").values.at(0);
@@ -278,7 +288,8 @@ TEST(TradingSystemBatch7EA, MaximumLengthConsumerFitsSmallPageStorageKeys) {
       ASSERT_EQ(result.kind, Kind::APPLIED) << result.message; ASSERT_TRUE(u.commit().succeeded()); }
     const auto page = s.pending_notifications(consumer); ASSERT_TRUE(page.succeeded()) << page.message;
     ASSERT_EQ(page.values.size(), 1U);
-    auto u = s.begin(); ASSERT_EQ(u.acknowledge_notification(receipt(page.values[0])).kind, Kind::APPLIED);
+    auto u = s.begin(); const auto result = u.acknowledge_notification(receipt(page.values[0]));
+    ASSERT_EQ(result.kind, Kind::APPLIED) << result.message;
     EXPECT_TRUE(u.commit().succeeded());
 }
 TEST(TradingSystemBatch7EA, LookupCollisionOnSecondConsumerRollsBackFirstConsumerAndCanonicalFact) {

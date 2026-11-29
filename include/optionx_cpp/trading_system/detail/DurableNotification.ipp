@@ -37,6 +37,16 @@ inline void canonical_reference(const DurableNotification& value, const std::opt
         event.state_revision != d.at("aggregate_revision") || event.idempotency_key != d.at("canonical_event_key"))
         throw std::invalid_argument("notification canonical journal reference conflicts");
 }
+inline void validate_ack(const DurableNotification& value, const std::string& bytes) {
+    const auto ack = nlohmann::json::parse(bytes);
+    if (ack.at("source_namespace") != value.source_namespace ||
+        ack.at("consumer_id") != value.consumer_id ||
+        ack.at("notification_id") != value.notification_id ||
+        ack.at("envelope_bytes") != value.bytes ||
+        !identifier(ack.at("target_receipt_id").get<std::string>()) ||
+        ack.at("target_revision").get<std::uint64_t>() == 0)
+        throw std::invalid_argument("outbox ACK binding conflict");
+}
 inline std::uint64_t sequence(const std::optional<std::string>& bytes) {
     if (!bytes || bytes->empty() || bytes->size() > 20 ||
         bytes->find_first_not_of("0123456789") != std::string::npos)
@@ -171,9 +181,13 @@ inline StorageCollectionResult<DurableNotification> TradingSystemStorage::pendin
                     value.document.at("canonical_event_key").get<std::string>(), transaction));
                 if (value.notification_id != id || value.consumer_id != consumer ||
                     value.source_namespace != config.at("source_namespace") ||
-                    value.sequence > sequence || key != n::pending_key(consumer, value.sequence) ||
-                    m_outbox_acks.find(n::storage_key(id), transaction))
+                    value.sequence > sequence || key != n::pending_key(consumer, value.sequence))
                     throw std::invalid_argument("outbox pending binding conflict");
+                const auto ack = m_outbox_acks.find(n::storage_key(id), transaction);
+                if (ack) {
+                    n::validate_ack(value, *ack);
+                    throw std::invalid_argument("acked notification remains pending");
+                }
                 if (bytes->size() > max_bytes - used) {
                     if (result.values.empty())
                         result = {StorageResultKind::INVALID_ARGUMENT, {}, "page cannot hold first envelope"};
@@ -194,6 +208,7 @@ inline StorageCollectionResult<DurableNotification> TradingSystemStorage::pendin
 inline StorageResult TradingSystemStorage::UnitOfWork::acknowledge_notification(const ProjectionReceipt& receipt) {
     namespace n = detail::notifications;
     if (!n::identifier(receipt.consumer_id) || !n::identifier(receipt.source_namespace) ||
+        receipt.notification_id.empty() ||
         !n::identifier(receipt.target_receipt_id) || receipt.target_revision == 0 ||
         receipt.envelope_bytes.size() > notification_max_bytes)
         return fail({StorageResultKind::INVALID_ARGUMENT, "invalid projection receipt"});
@@ -214,6 +229,7 @@ inline StorageResult TradingSystemStorage::UnitOfWork::acknowledge_notification(
         const auto ack = n::receipt_json(receipt).dump();
         const auto existing = m_storage.m_outbox_acks.find(key_id, m_transaction);
         if (existing) {
+            n::validate_ack(value, *existing);
             if (*existing != ack)
                 return fail({StorageResultKind::CONFLICT, "immutable target receipt conflict"});
             if (m_storage.m_outbox_pending.find(n::pending_key(receipt.consumer_id, value.sequence), m_transaction))
