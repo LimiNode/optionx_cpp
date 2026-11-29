@@ -142,7 +142,7 @@ TEST_F(MarketFeed, DuplicateAndOutOfOrderPricesNeverRegressLatestSourceTime) {
     provider->emit(20, 102); provider->emit(10, 101); provider->emit(20, 102);
     EXPECT_EQ(book->select("EURUSD", 20).quote->price_units, 10200);
     EXPECT_FALSE(book->select("EURUSD", 19).quote); // All were actually received at 20.
-    provider->emit(20, 103); 
+    provider->emit(20, 103);
     const auto changed = book->select("EURUSD", 20);
     ASSERT_TRUE(changed.quote);
     EXPECT_EQ(changed.quote->price_units, 10300);
