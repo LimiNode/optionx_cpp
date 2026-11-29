@@ -1,6 +1,8 @@
 # Simulator Market Data (SIM-3A / SIM-3B)
 
 Status: offline Draft. Public entry: `<optionx_cpp/simulator_market_data.hpp>`.
+The separate [SIM-3C multi-source contract](simulator-market-data-multisource.md)
+is design-only and is not implemented here.
 This composes the existing Router/provider API with SIM-2; it does not create
 a `BaseTradingApi`, a production runtime, a scheduler or a second ledger.
 The immutable fixture and `<optionx_cpp/simulator.hpp>` remain supported.
