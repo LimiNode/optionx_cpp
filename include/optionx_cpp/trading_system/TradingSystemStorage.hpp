@@ -1037,6 +1037,12 @@ public:
         return read_json<SettlementRecord>(m_settlements, std::to_string(id), detail::settlement_record_from_json);
     }
 
+    StorageReadResult<SettlementRecord> settlement(
+        SettlementId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<SettlementRecord>(
+            m_settlements, std::to_string(id), detail::settlement_record_from_json, transaction);
+    }
+
     StorageReadResult<ValuationResolutionRecord> valuation_resolution(SettlementId id) const {
         return read_json<ValuationResolutionRecord>(
             m_valuation_resolutions, std::to_string(id), detail::valuation_resolution_from_json);
@@ -1080,6 +1086,34 @@ public:
         }
     }
 
+    StorageCollectionResult<SettlementRecord> settlements_for_group(
+        ExecutionGroupId id, const mdbxc::Transaction& transaction) const {
+        try {
+            std::vector<SettlementRecord> values;
+            const auto bounds = detail::group_index_bounds(id);
+            const auto index_entries = m_group_settlement_index.range<std::vector>(
+                bounds.first, bounds.second, transaction);
+            for (const auto& entry : index_entries) {
+                if (entry.first.rfind(bounds.first, 0) != 0)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "invalid group settlement index key"};
+                const auto settlement_id = std::stoull(entry.second);
+                const auto key_id = std::stoull(entry.first.substr(bounds.first.size()));
+                if (settlement_id == 0 || settlement_id != key_id)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group settlement index key/value mismatch"};
+                const auto value = settlement(settlement_id, transaction);
+                if (value.kind == StorageResultKind::NOT_FOUND)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group index points to missing fact"};
+                if (!value.found()) return {value.kind, {}, value.message};
+                if (value.value->settlement.execution_group_id != id)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group index points to another group"};
+                values.push_back(*value.value);
+            }
+            return {StorageResultKind::APPLIED, std::move(values), {}};
+        } catch (const std::exception& error) {
+            return {StorageResultKind::STORAGE_ERROR, {}, error.what()};
+        }
+    }
+
     StorageCollectionResult<SettlementRecord> pending_valuations() const {
         auto all = read_all_json<SettlementRecord>(
             m_settlements, detail::settlement_record_from_json,
@@ -1101,6 +1135,12 @@ public:
 
     StorageReadResult<ExecutionRosterRecord> roster(ExecutionGroupId id) const {
         return read_json<ExecutionRosterRecord>(m_rosters, std::to_string(id), detail::roster_from_json);
+    }
+
+    StorageReadResult<ExecutionRosterRecord> roster(
+        ExecutionGroupId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<ExecutionRosterRecord>(
+            m_rosters, std::to_string(id), detail::roster_from_json, transaction);
     }
 
     StorageReadResult<ReservationRecord> reservation(std::uint64_t id) const {
@@ -1125,6 +1165,12 @@ public:
     StorageReadResult<PhysicalTradeRecord> physical_trade(std::uint64_t id) const {
         return read_json<PhysicalTradeRecord>(m_physical_trades, std::to_string(id),
                                               detail::physical_trade_from_json);
+    }
+
+    StorageReadResult<PhysicalTradeRecord> physical_trade(
+        std::uint64_t id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<PhysicalTradeRecord>(
+            m_physical_trades, std::to_string(id), detail::physical_trade_from_json, transaction);
     }
 
     StorageReadResult<AccountIdentityRecord> account(std::uint64_t id) const {
@@ -1165,8 +1211,20 @@ public:
         return read_json<SeriesCheckpoint>(m_series, std::to_string(id), detail::checkpoint_from_json);
     }
 
+    StorageReadResult<SeriesCheckpoint> series(
+        SeriesId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<SeriesCheckpoint>(
+            m_series, std::to_string(id), detail::checkpoint_from_json, transaction);
+    }
+
     StorageReadResult<MoneyManagementStateRecord> money_management(const std::string& id) const {
         return read_json<MoneyManagementStateRecord>(m_mm_state, id, detail::mm_from_json);
+    }
+
+    StorageReadResult<MoneyManagementStateRecord> money_management(
+        const std::string& id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<MoneyManagementStateRecord>(
+            m_mm_state, id, detail::mm_from_json, transaction);
     }
 
     /// \brief Performs the full roster/reservation integrity audit.
@@ -1256,11 +1314,11 @@ private:
     }
 
     template<class T, class Parser>
-    StorageReadResult<T> read_json(const mdbxc::KeyValueTable<std::string, std::string>& table,
-                                   const std::string& key, Parser parser) const {
+    StorageReadResult<T> read_json_in_transaction(
+        const mdbxc::KeyValueTable<std::string, std::string>& table,
+        const std::string& key, Parser parser, const mdbxc::Transaction& transaction) const {
         try {
-            auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
-            const auto value = table.find(key, txn);
+            const auto value = table.find(key, transaction);
             if (!value) return {StorageResultKind::NOT_FOUND, std::nullopt, {}};
             const auto document = nlohmann::json::parse(*value);
             if (!document.contains("schema_version")) {
@@ -1276,6 +1334,17 @@ private:
                         "invalid durable record"};
             }
             return {StorageResultKind::APPLIED, std::move(parsed), {}};
+        } catch (const std::exception& error) {
+            return {StorageResultKind::STORAGE_ERROR, std::nullopt, error.what()};
+        }
+    }
+
+    template<class T, class Parser>
+    StorageReadResult<T> read_json(const mdbxc::KeyValueTable<std::string, std::string>& table,
+                                   const std::string& key, Parser parser) const {
+        try {
+            auto transaction = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
+            return read_json_in_transaction<T>(table, key, parser, transaction);
         } catch (const std::exception& error) {
             return {StorageResultKind::STORAGE_ERROR, std::nullopt, error.what()};
         }
