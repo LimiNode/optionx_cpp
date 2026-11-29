@@ -66,11 +66,15 @@ public:
         if (!ready) return false;
         tick.source_generation = generation;
         tick.observation_id = m_events + 1;
-        // Suppress exact repeats only within the current READY epoch.
+        // Suppress only a repeat of the latest accepted value for this source
+        // timestamp in the current READY epoch. A later A after A -> B is a
+        // new observation and must remain selectable.
         for (auto it = source->events.rbegin(); it != source->events.rend(); ++it) {
             if (it->status) break;
-            if (it->tick.timestamp_ms == tick.timestamp_ms && it->tick.price_units == tick.price_units)
-                return true;
+            if (it->tick.timestamp_ms == tick.timestamp_ms) {
+                if (it->tick.price_units == tick.price_units) return true;
+                break;
+            }
         }
         const auto received = tick.received_ms;
         return append(*source, {received, false, false, std::move(tick)});

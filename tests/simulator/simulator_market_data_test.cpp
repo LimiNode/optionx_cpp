@@ -142,7 +142,40 @@ TEST_F(MarketFeed, DuplicateAndOutOfOrderPricesNeverRegressLatestSourceTime) {
     provider->emit(20, 102); provider->emit(10, 101); provider->emit(20, 102);
     EXPECT_EQ(book->select("EURUSD", 20).quote->price_units, 10200);
     EXPECT_FALSE(book->select("EURUSD", 19).quote); // All were actually received at 20.
-    provider->emit(20, 103); EXPECT_EQ(book->select("EURUSD", 20).quote->price_units, 10300);
+    provider->emit(20, 103); 
+    const auto changed = book->select("EURUSD", 20);
+    ASSERT_TRUE(changed.quote);
+    EXPECT_EQ(changed.quote->price_units, 10300);
+}
+TEST_F(MarketFeed, SameTimestampUsesLatestObservationAfterPriceReturns) {
+    bind(SimulatorPriceSide::REFERENCE, 100); ready();
+    now = 100; provider->emit(100, 100);
+    EXPECT_EQ(book->select("EURUSD", 100).quote->price_units, 10000);
+    now = 101; provider->emit(100, 101);
+    EXPECT_EQ(book->select("EURUSD", 101).quote->price_units, 10100);
+    now = 102; provider->emit(100, 100);
+    EXPECT_EQ(book->select("EURUSD", 102).quote->price_units, 10000);
+
+    now = 103; provider->emit(100, 100);
+    EXPECT_EQ(book->select("EURUSD", 103).quote->price_units, 10000);
+}
+TEST_F(MarketFeed, SameTimestampReturnDeterminesSettlementOutcome) {
+    bind(SimulatorPriceSide::REFERENCE, 100); ready(); provider->emit(0, 100);
+    auto simulator = core(100);
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60});
+    ASSERT_TRUE(simulator.process());
+
+    now = 59998; provider->emit(59990, 101);
+    now = 59999; provider->emit(59990, 99);
+    now = 60000; provider->emit(59990, 101);
+    ASSERT_TRUE(simulator.advance_to(60000));
+
+    const auto result = simulator.query(id); ASSERT_TRUE(result);
+    EXPECT_EQ(result->phase, SimulatorTradePhase::SETTLED);
+    EXPECT_EQ(result->outcome, TradeState::WIN);
+    ASSERT_TRUE(result->close_quote);
+    EXPECT_EQ(result->close_quote->price_units, 10100);
+    EXPECT_EQ(simulator.account().balance_minor, 100750);
 }
 TEST_F(MarketFeed, PricesHaveAnExplicitSideAndFixedScale) {
     for (const auto side : {SimulatorPriceSide::BID, SimulatorPriceSide::ASK,
