@@ -38,11 +38,20 @@ length-prefix rule used by the simulator evidence. A displayed symbol is not a
 source identity. The source key is never silently rebound to another provider
 object or symbol.
 
-Every subscription lifecycle has a monotonically increasing `generation`.
-Provider key and generation are stored on every accepted observation and in the
-opening/settlement provenance. A late callback from an old generation is
-rejected before touching the quote book. Generation numbers are not reused,
-including after disconnect, binding destruction or replay.
+The contract distinguishes three identities:
+
+- `subscription_identity` identifies the logical binding, including the source
+  key and instrument subscription. It is not changed by a transport reconnect.
+- `subscription_generation` identifies one binding incarnation. A new bind or
+  subscription creates a new generation; generation values are never reused.
+- `ready_epoch` identifies one `READY` phase within a generation. Every
+  `DISCONNECTED -> READY` transition increments it, including a reconnect to
+  the same provider object.
+
+The subscription identity, generation and READY epoch are stored on every
+accepted observation and in the opening/settlement provenance. A late callback
+from an old identity, generation or READY epoch is rejected before touching
+the quote book. None of these values is silently rebound during replay.
 
 ## Priority And Fallback
 
@@ -90,11 +99,35 @@ or a hard-coded price.
 
 The owner supplies one nonnegative UTC millisecond clock. Each observation
 retains provider source timestamp, owner receive timestamp, owner event
-sequence, source key/generation, observation ID and fixed-point value.
+sequence, source key/subscription identity/generation/READY epoch, observation
+ID and fixed-point value.
+
+The contract uses five distinct times:
+
+- `economic_expiry_time`: the contract time whose quote determines the
+  outcome. This is not extended by bounded waiting.
+- `source_quote_time`: the provider timestamp of the quote, normalized under
+  the selected clock/skew policy.
+- `owner_receive_time`: the owner-clock time at which the callback is accepted.
+- `wait_deadline`: the owner-clock limit for accepting late evidence,
+  calculated as `economic_expiry_time + bounded_wait_ms` with checked
+  arithmetic.
+- `finalization_time`: the owner-clock time at which a terminal or
+  `UNRESOLVED` result is durably committed.
 
 ```text
-source_timestamp <= owner_receive_timestamp <= decision_event_timestamp
+source_quote_time <= economic_expiry_time
+owner_receive_time <= wait_deadline
+owner_receive_time <= current_owner_time
 ```
+
+For the standard as-of-expiry policy, a quote with
+`source_quote_time > economic_expiry_time` is never eligible to calculate the
+outcome at expiry, even when it is received before `wait_deadline`. Bounded
+waiting permits late delivery of pre-expiry evidence, not look-ahead after the
+economic expiry. An accepted late observation still requires
+`owner_receive_time <= wait_deadline` and `owner_receive_time <=
+current_owner_time`.
 
 An observation with a future source timestamp, future receive timestamp or
 negative time is rejected. No wall clock, callback race or provider metadata
@@ -116,28 +149,38 @@ SUBSCRIBED -> READY -> DISCONNECTED -> READY
 ```
 
 `READY` does not carry a price. The first accepted observation after every
-`READY` transition establishes the new epoch. On disconnect, cached quotes are
-not eligible for a later event. Reconnect increments generation and requires a
-fresh observation.
+`READY` transition establishes the new epoch. In the current SIM-3
+implementation, `generation` is assigned by `bind()` and a
+`DISCONNECTED -> READY` transition does not change it; the fresh observation
+requirement is the effective epoch boundary.
 
-Callbacks from a prior generation, after binding teardown, after the decision
-deadline, or conflicting with a finalized result are rejected without changing
-the trade. Router remains the owner of provider callback lifetime; binding
-teardown invalidates before releasing its route and never reads a destroyed
-clock or provider from a retained callback.
+The future SIM-3C implementation makes that boundary explicit: a new binding
+or subscription creates a new `subscription_generation`, while every
+reconnect `READY` transition increments `ready_epoch` inside that generation.
+Callbacks must match both values in addition to the subscription identity.
+On disconnect, cached quotes are not eligible for a later event, and reconnect
+requires a fresh observation for the new READY epoch.
+
+Callbacks from a prior identity, subscription generation or READY epoch, after
+binding teardown, after the decision deadline, or conflicting with a finalized
+result are rejected without changing the trade. Router remains the owner of
+provider callback lifetime; binding teardown invalidates before releasing its
+route and never reads a destroyed clock or provider from a retained callback.
 
 ## Sticky Source And Settlement
 
-Opening records `open_source_key`, `open_generation`, side, scale, observation
+Opening records `open_source_key`, `open_subscription_identity`,
+`open_subscription_generation`, `open_ready_epoch`, side, scale, observation
 ID, source/receive times, compatibility profile and selection policy revision.
 The default `STICKY_SOURCE_STRICT` settlement policy requires the same source
-key and generation. A reconnect therefore leaves the trade unresolved unless
-the host explicitly chooses a reconnection policy.
+key, subscription identity, subscription generation and READY epoch. A
+reconnect therefore leaves the trade unresolved unless the host explicitly
+chooses a reconnection policy.
 
 | Settlement policy | Requirement |
 | --- | --- |
-| `STICKY_SOURCE_STRICT` | Exact source key and generation; default and current SIM-3 behavior. |
-| `STICKY_SOURCE_RECONNECT` | Same stable source key; new generation only after READY, a fresh observation and an explicit continuity record. |
+| `STICKY_SOURCE_STRICT` | Exact source key, subscription identity, subscription generation and READY epoch; default and current SIM-3 behavior. |
+| `STICKY_SOURCE_RECONNECT` | Same stable source key; a new READY epoch only after a fresh observation and an explicit continuity record. A new subscription generation requires a separately proven binding continuity. |
 | `EXPLICIT_CROSS_SOURCE` | Different source only when compatibility profile, side/scale rule and settlement policy authorize it; retain both provenances. |
 
 `EXPLICIT_CROSS_SOURCE` is not a fallback default. Without proof of settlement
@@ -151,18 +194,25 @@ outcome, P&L or callback.
 The host may configure a finite owner-time deadline:
 
 ```text
-expiry_deadline = expiry_event_timestamp + bounded_wait_ms
+wait_deadline = economic_expiry_time + bounded_wait_ms
 ```
 
-This is not a sleep. During the window opened exposure remains reserved and the
-result is not finalized. A quote is eligible only when receive time is at or
-before the deadline and all source, generation, compatibility and as-of rules
-pass. At the deadline the host records terminal settlement or `UNRESOLVED`.
+The addition is checked for integer overflow; overflow rejects the timing
+configuration and fails closed without evaluating a quote. This is not a
+sleep. During the window opened exposure remains reserved and the result is not
+finalized. A quote is eligible only when its `source_quote_time` is at or
+before `economic_expiry_time`, its `owner_receive_time` is at or before
+`wait_deadline` and `current_owner_time`, and all source, generation,
+compatibility and as-of rules pass. At the deadline the host records terminal
+settlement or `UNRESOLVED` and stores `finalization_time`.
 
-The zero-wait SIM-3 policy sets the deadline equal to expiry, so post-expiry
-arrival is not evidence. A tick after an `UNRESOLVED` or terminal result is
-reconciliation evidence only and cannot mutate history. Any future manual or
-reconciliation action needs a new idempotent event identity and explicit policy.
+The zero-wait SIM-3 policy sets `wait_deadline` equal to
+`economic_expiry_time`, preserving its existing behavior and rejecting
+post-expiry arrivals. A late pre-expiry observation may finish a trade only
+while it is not finalized and all three timing inequalities pass. A tick after
+an `UNRESOLVED` or terminal result is reconciliation evidence only and cannot
+mutate history. Any future manual or reconciliation action needs a new
+idempotent event identity and explicit policy.
 
 Opening has its own source deadline and never uses a settlement-time fallback.
 Missing opening evidence is failed-open; missing settlement evidence preserves
@@ -173,8 +223,9 @@ exposure. These outcomes are not interchangeable.
 The harness supplies an ordered script:
 
 ```text
-status(source, generation, READY|DISCONNECTED, receive_ms)
-tick(source, generation, source_ms, receive_ms, side, scale, value, observation_id)
+status(source, subscription_generation, ready_epoch, READY|DISCONNECTED, receive_ms)
+tick(source, subscription_generation, ready_epoch, source_ms, receive_ms,
+     side, scale, value, observation_id)
 decision(OPEN|SETTLE, event_ms)
 ```
 
@@ -196,15 +247,22 @@ current FX/account values.
 4. Equal priority and source-key/provider-symbol rebinding are rejected.
 5. BID/ASK/MID/REFERENCE incompatibility and scale overflow fail closed.
 6. Source/receive/decision boundaries and future ticks are deterministic.
-7. Reconnect requires READY plus a fresh observation; old callbacks cannot feed
-   the new generation.
-8. Strict sticky settlement becomes `UNRESOLVED` on disconnect; explicit
+7. The current SIM-3 bind generation remains stable across reconnect, while
+   every READY phase requires a fresh observation.
+8. Future SIM-3C reconnect increments `ready_epoch`, checks both generation and
+   epoch, and rejects old callbacks.
+9. Strict sticky settlement becomes `UNRESOLVED` on disconnect; explicit
    same-source reconnect policy is tested separately.
-9. Cross-source settlement succeeds only under an explicit compatible profile.
-10. Expiry wait accepts evidence only within its deterministic deadline; zero
-    wait rejects post-expiry arrivals.
-11. Late evidence cannot repaint a terminal result or notify twice.
-12. Exact script replay produces byte-equivalent provenance and outcomes.
+10. Cross-source settlement succeeds only under an explicit compatible profile.
+11. A late pre-expiry tick received before the deadline may settle an open trade.
+12. A post-expiry tick is rejected for as-of settlement even when received
+    before the deadline.
+13. Missing evidence at the deadline becomes `UNRESOLVED` without look-ahead.
+14. Contradictory ticks, duplicate/replay observations and zero-wait behavior
+    are deterministic and idempotent.
+15. Deadline arithmetic overflow fails closed.
+16. Late evidence cannot repaint a terminal result or notify twice.
+17. Exact script replay produces byte-equivalent provenance and outcomes.
 
 ## Implementation Gate
 
