@@ -31,7 +31,7 @@ and `optionx.ts.notification/v1` codec. Unknown versions fail closed.
 
 | Table | Key / value | Writer |
 | --- | --- | --- |
-| `ts_outbox_meta` | `config`: version/source/consumers; `sequence`: unsigned counter; `completion:<event_id>`: immutable v1 group binding anchor | Registration / transition UOW |
+| `ts_outbox_meta` | `config`: version/source/consumers; `sequence`: unsigned counter; `physical:<event_id>` / `completion:<event_id>`: immutable v1 historical binding anchors | Registration / transition UOW |
 | `ts_outbox` | Compact lookup digest of notification ID / immutable envelope with full ID | Transition UOW |
 | `ts_outbox_pending` | Compact consumer digest + `/` + 20-digit sequence / full notification ID | Transition / ACK UOW |
 | `ts_outbox_acks` | Compact notification digest / full envelope and target commit receipt | ACK UOW |
@@ -58,9 +58,22 @@ The current series/MM revisions may be greater than their anchored revisions;
 progressing later groups does not invalidate an old delivery. Mere existence of
 another projection at a high enough revision is never proof of ownership.
 
+Each physical settlement notification has a separate immutable anchor committed
+in the same physical-settlement UOW. It retains the exact settlement record,
+physical-trade snapshot and physical revision at publication, plus the complete
+journal event (including payload, type, schema and timestamp). The journal payload may be the empty `ExecutionRecovery`
+payload or the versioned `PlatformReceipts` payload containing
+`platform_receipt_key`; neither writer format is rewritten. Reads and ACK verify
+the historical snapshot, canonical immutable settlement and physical identity.
+The current physical projection may have a greater revision after
+`EXECUTION_UNKNOWN -> SETTLED`; immutable identity must remain compatible and a
+known broker ID may not disappear or be replaced. At equal revisions the entire
+current snapshot must still match. This is historical evidence,
+not permission to accept a substituted settlement or trade.
+
 No old canonical record, journal payload or envelope is rewritten. Legacy
 environments without outbox remain unchanged, with no backfill. Pre-corrective
-Draft group envelopes lacking an anchor fail closed (STORAGE_ERROR); they cannot
+Draft physical/group envelopes lacking an anchor fail closed (STORAGE_ERROR); they cannot
 be certified from current projections or silently regenerated. Any migration of
 such experimental data requires an explicit historical-evidence protocol.
 Unknown anchor versions are UNSUPPORTED_SCHEMA. No new table or public method
@@ -81,7 +94,10 @@ collision is CONFLICT, never identity equivalence or silent deduplication.
 Credentials never belong in payloads.
 
 Envelope budget is 16 KiB including metadata; pages are at most 64 events and
-1 MiB. Validation, serialization, size and storage errors poison the whole UOW,
+1 MiB. Physical anchors are capped at 32 KiB on both write and read; their
+additional bounded storage is one journal event and payload per physical fact,
+independent of consumer count. No history/progression copy is added.
+Validation, serialization, size and storage errors poison the whole UOW,
 including staged canonical writes and other consumers. Cursor paging reads
 only the requested consumer range, at most one page plus one candidate. No
 transaction survives the returned owned snapshots. An insufficient byte budget

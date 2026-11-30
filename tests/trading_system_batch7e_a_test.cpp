@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <optionx_cpp/trading_system.hpp>
+#include "support/trading_system/SyntheticHost.hpp"
 #include <chrono>
 #include <filesystem>
 
@@ -129,6 +130,155 @@ public:
     std::size_t count() const { return receipts.count(); }
 };
 
+namespace support = optionx::test_support;
+constexpr std::int64_t writer_now = 9 * 3600 * 1000;
+support::SyntheticConfig writer_config() {
+    support::SyntheticConfig c;
+    c.accounts[1000] = {ts::RiskAvailability::SUPPORTED, money(10000), writer_now, 1};
+    return c;
+}
+void deliver(ts::TradingSystemStorage& s, HistoryTarget& target, const ts::DurableNotification& e) {
+    const auto applied = target.apply(e.bytes);
+    ASSERT_TRUE(applied.found()) << applied.message;
+    auto unit = s.begin();
+    const auto ack = unit.acknowledge_notification(*applied.value);
+    ASSERT_EQ(ack.kind, Kind::APPLIED) << ack.message;
+    ASSERT_TRUE(unit.commit().succeeded());
+}
+
+TEST(TradingSystemBatch7EA, ExecutionRecoveryWriterPublishesDeliverableEmptyJournalPayload) {
+    Database db, target_db;
+    auto broker = std::make_shared<ts::SimulatedExecutionAdapter::State>();
+    support::SyntheticHost host(db.config(), writer_config(), writer_now, broker);
+    enable(host.storage());
+    ASSERT_TRUE(host.accept(support::synthetic_buy()).succeeded());
+    const auto group = host.series().current_group_id;
+    ASSERT_TRUE(host.submit(group).succeeded());
+    host.broker_result(group, 0, 80);
+    ASSERT_TRUE(host.observe(group).succeeded());
+    const auto events = host.storage().journal_events("EXECUTION_SETTLED");
+    ASSERT_EQ(events.values.size(), 1U);
+    EXPECT_TRUE(events.values[0].payload.empty());
+    const auto page = host.storage().pending_notifications("history.v1");
+    ASSERT_TRUE(page.succeeded()) << page.message;
+    ASSERT_EQ(page.values.size(), 1U);
+    EXPECT_EQ(host.storage().notification(page.values[0].notification_id).value->bytes, page.values[0].bytes);
+    HistoryTarget target(target_db);
+    deliver(host.storage(), target, page.values[0]);
+    EXPECT_EQ(target.count(), 1U);
+    EXPECT_TRUE(host.storage().pending_notifications("history.v1").values.empty());
+}
+
+TEST(TradingSystemBatch7EA, PlatformReceiptsWriterPreservesReceiptReferenceAndDeliversAfterRestart) {
+    Database db, target_db;
+    std::string bytes, id, journal_key;
+    {
+        auto broker = std::make_shared<ts::SimulatedExecutionAdapter::State>();
+        support::SyntheticHost host(db.config(), writer_config(), writer_now, broker);
+        enable(host.storage());
+        auto signal = support::synthetic_buy(); signal.option_type = optionx::OptionType::SPRINT;
+        ASSERT_TRUE(host.accept(signal).succeeded());
+        auto operation = host.operations(host.series().current_group_id).front();
+        { auto unit = host.storage().begin();
+          ASSERT_TRUE(unit.put_account({11, "IntradeBar", "account-11", "DEMO", 11, 1000}).succeeded());
+          ASSERT_TRUE(unit.commit().succeeded()); }
+        ts::FakeExecutionClock clock(writer_now);
+        ts::ExecutionRecoveryManager manager(clock);
+        const auto binding = manager.capture_platform_binding(host.storage(), operation, CurrencyType::USD, 2);
+        ASSERT_TRUE(binding.succeeded()) << binding.message;
+        ASSERT_TRUE(manager.mark_submission_started(host.storage(), operation).succeeded());
+        ++operation.state_revision;
+        auto raw = *binding.binding->request().create_trade_result_unique();
+        raw.platform_type = optionx::PlatformType::INTRADE_BAR;
+        raw.option_id = 91; raw.trade_state = optionx::TradeState::WIN; raw.profit = 0.8;
+        const auto applied = manager.apply_platform_receipt(host.storage(), *binding.binding, raw,
+                                                           "final", operation.state_revision);
+        ASSERT_TRUE(applied.succeeded()) << applied.message;
+        const auto events = host.storage().journal_events("EXECUTION_SETTLED");
+        ASSERT_EQ(events.values.size(), 1U);
+        const auto& event = events.values[0];
+        EXPECT_EQ(event.payload.at("version"), 1);
+        const auto fact = host.storage().journal_by_key(event.payload.at("platform_receipt_key").get<std::string>());
+        ASSERT_TRUE(fact.found()); EXPECT_EQ(fact.value->event_type, "PLATFORM_RECEIPT");
+        const auto page = host.storage().pending_notifications("history.v1");
+        ASSERT_TRUE(page.succeeded()) << page.message; ASSERT_EQ(page.values.size(), 1U);
+        bytes = page.values[0].bytes; id = page.values[0].notification_id; journal_key = event.idempotency_key;
+    }
+    ts::TradingSystemStorage s(db.config());
+    const auto point = s.notification(id); ASSERT_TRUE(point.found()) << point.message;
+    EXPECT_EQ(point.value->bytes, bytes);
+    EXPECT_EQ(s.pending_notifications("history.v1").values.at(0).bytes, bytes);
+    HistoryTarget target(target_db); deliver(s, target, *point.value);
+    auto journal = ts::detail::journal_to_json(*s.journal_by_key(journal_key).value);
+    journal["payload"]["platform_receipt_key"] = "foreign-receipt";
+    corrupt(s, "ts_journal", journal_key, journal.dump());
+    EXPECT_EQ(s.notification(id).kind, Kind::STORAGE_ERROR);
+    auto unit = s.begin();
+    EXPECT_EQ(unit.acknowledge_notification(receipt(*point.value)).kind, Kind::STORAGE_ERROR);
+    EXPECT_FALSE(unit.commit().succeeded());
+}
+
+TEST(TradingSystemBatch7EA, HistoricalUnknownPhysicalEnvelopeSurvivesTerminalRevisionAndRestart) {
+    Database db, target_db;
+    std::string bytes, id;
+    std::uint64_t trade_id = 0;
+    {
+        auto broker = std::make_shared<ts::SimulatedExecutionAdapter::State>();
+        support::SyntheticHost host(db.config(), writer_config(), writer_now, broker);
+        enable(host.storage());
+        ASSERT_TRUE(host.accept(support::synthetic_buy()).succeeded());
+        const auto group = host.series().current_group_id;
+        ASSERT_TRUE(host.submit(group).succeeded());
+        const auto operation = host.operations(group).front(); trade_id = operation.trade_id;
+        const auto physical = support::read(host.storage().physical_trade(trade_id));
+        ts::TradeSettlement unknown{1, operation.intent_id, group, trade_id,
+            ts::OutcomeKind::UNKNOWN, ts::ExecutionEvidence::MAY_HAVE_EXECUTED, std::nullopt};
+        {
+            auto unit = host.storage().begin();
+            const auto event_id = unit.next_journal_event_id_for_append();
+            ASSERT_EQ(event_id.kind, Kind::APPLIED);
+            ts::SettlementTransition t;
+            t.journal = {event_id.value, "EXECUTION_SETTLED", "trade:" + std::to_string(trade_id),
+                0, ts::trading_storage_schema_version, "settlement:1", writer_now,
+                ts::detail::settlement_to_json(unknown)};
+            t.settlement = {unknown, money(0), std::nullopt, true};
+            t.physical_trade = physical;
+            t.physical_trade->lifecycle_state = "EXECUTION_UNKNOWN";
+            ++t.physical_trade->state_revision;
+            t.expected_physical_trade_revision = physical.state_revision;
+            const auto recorded = unit.record_physical_settlement(t);
+            ASSERT_TRUE(recorded.succeeded()) << recorded.message;
+            ASSERT_TRUE(unit.commit().succeeded());
+        }
+        const auto first = host.storage().pending_notifications("history.v1");
+        ASSERT_TRUE(first.succeeded()) << first.message; ASSERT_EQ(first.values.size(), 1U);
+        bytes = first.values[0].bytes; id = first.values[0].notification_id;
+        host.broker_result(group, 0, 80);
+        ASSERT_TRUE(host.observe(group).succeeded());
+        EXPECT_GT(host.storage().physical_trade(trade_id).value->state_revision, physical.state_revision + 1);
+    }
+    ts::TradingSystemStorage s(db.config());
+    const auto point = s.notification(id); ASSERT_TRUE(point.found()) << point.message;
+    EXPECT_EQ(point.value->bytes, bytes);
+    const auto page = s.pending_notifications("history.v1");
+    ASSERT_TRUE(page.succeeded()) << page.message; ASSERT_EQ(page.values.size(), 2U);
+    EXPECT_EQ(page.values[0].bytes, bytes);
+    HistoryTarget target(target_db); deliver(s, target, *point.value);
+    EXPECT_EQ(target.count(), 1U);
+    EXPECT_EQ(s.pending_notifications("history.v1").values.size(), 1U);
+    for (int variant = 0; variant != 2; ++variant) {
+        auto altered = point.value->document;
+        if (variant == 0) altered["payload"]["physical_trade"]["lifecycle_state"] = "SETTLED";
+        else altered["payload"]["settlement"] = page.values[1].document.at("payload").at("settlement");
+        refresh_payload(altered);
+        corrupt(s, "ts_outbox", id, altered.dump());
+        EXPECT_EQ(s.notification(id).kind, Kind::STORAGE_ERROR);
+        auto unit = s.begin();
+        EXPECT_EQ(unit.acknowledge_notification(receipt(*point.value)).kind, Kind::STORAGE_ERROR);
+        EXPECT_FALSE(unit.commit().succeeded());
+    }
+}
+
 TEST(TradingSystemBatch7EA, CanonicalCommitAndRestartDeliverTheSameImmutableEnvelope) {
     Database db;
     std::string bytes;
@@ -145,6 +295,49 @@ TEST(TradingSystemBatch7EA, CanonicalCommitAndRestartDeliverTheSameImmutableEnve
     ts::TradingSystemStorage s(db.config());
     EXPECT_EQ(s.pending_notifications("history.v1").values.at(0).bytes, bytes);
     EXPECT_TRUE(s.settlement(900).found());
+}
+TEST(TradingSystemBatch7EA, PhysicalHistoricalAnchorIsRequiredVersionedAndBounded) {
+    Database db; ts::TradingSystemStorage s(db.config()); seed(s); enable(s); settle(s);
+    const auto e = s.pending_notifications("history.v1").values.at(0);
+    const auto event = *s.journal_by_key(e.document.at("canonical_event_key").get<std::string>()).value;
+    const auto key = "physical:" + std::to_string(event.event_id);
+    const auto valid = nlohmann::json{{"version", 1}, {"journal", ts::detail::journal_to_json(event)},
+        {"payload", e.document.at("payload")}};
+    for (int variant = 0; variant != 4; ++variant) {
+        auto bad = valid;
+        if (variant == 0) bad = nlohmann::json::object();
+        if (variant == 1) bad["version"] = 2;
+        if (variant == 2) bad["journal"]["occurred_at_ms"] = 123;
+        const auto bytes = variant == 3 ? std::string(2 * ts::notification_max_bytes + 1, ' ') : bad.dump();
+        corrupt(s, "ts_outbox_meta", key, bytes);
+        const auto kind = variant == 1 ? Kind::UNSUPPORTED_SCHEMA : Kind::STORAGE_ERROR;
+        EXPECT_EQ(s.notification(e.notification_id).kind, kind);
+        EXPECT_EQ(s.pending_notifications("history.v1").kind, kind);
+        { auto unit = s.begin(); EXPECT_EQ(unit.acknowledge_notification(receipt(e)).kind, kind);
+          EXPECT_FALSE(unit.commit().succeeded()); }
+    }
+    corrupt(s, "ts_outbox_meta", key, valid.dump());
+    EXPECT_TRUE(s.notification(e.notification_id).found());
+}
+TEST(TradingSystemBatch7EA, CurrentPhysicalProjectionCannotLoseIdentityOrChangeAtTheSameRevision) {
+    Database db; ts::TradingSystemStorage s(db.config()); seed(s); enable(s); settle(s);
+    const auto e = s.pending_notifications("history.v1").values.at(0);
+    const auto original = ts::detail::physical_trade_to_json(*s.physical_trade(700).value);
+    for (int variant = 0; variant != 4; ++variant) {
+        auto bad = original;
+        if (variant == 0) bad["lifecycle_state"] = "EXECUTION_UNKNOWN";
+        else {
+            bad["state_revision"] = 2;
+            if (variant == 1) bad["broker_trade_id"] = "";
+            if (variant == 2) bad["broker_trade_id"] = "foreign";
+            if (variant == 3) bad["account_id"] = 12;
+        }
+        corrupt(s, "ts_physical_trades", "700", bad.dump());
+        EXPECT_EQ(s.notification(e.notification_id).kind, Kind::STORAGE_ERROR);
+        EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
+        { auto unit = s.begin(); EXPECT_EQ(unit.acknowledge_notification(receipt(e)).kind, Kind::STORAGE_ERROR);
+          EXPECT_FALSE(unit.commit().succeeded()); }
+    }
 }
 TEST(TradingSystemBatch7EA, AbortBeforeCanonicalCommitRollsBackBothFactsAndOutbox) {
     Database db;

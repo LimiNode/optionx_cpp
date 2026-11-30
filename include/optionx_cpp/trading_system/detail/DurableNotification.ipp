@@ -41,6 +41,23 @@ inline JournalEvent canonical_reference(const DurableNotification& value, const 
 inline std::string completion_anchor_key(const JournalEvent& event) {
     return "completion:" + std::to_string(event.event_id);
 }
+inline std::string physical_anchor_key(const JournalEvent& event) {
+    return "physical:" + std::to_string(event.event_id);
+}
+inline nlohmann::json physical_anchor(const JournalEvent& event, const nlohmann::json& payload) {
+    return {{"version", 1}, {"journal", detail::journal_to_json(event)}, {"payload", payload}};
+}
+inline bool physical_identity_compatible(const PhysicalTradeRecord& historical,
+                                         const PhysicalTradeRecord& current) {
+    return current.valid() && current.schema_version == historical.schema_version &&
+        current.trade_id == historical.trade_id && current.intent_id == historical.intent_id &&
+        current.group_id == historical.group_id && current.account_id == historical.account_id &&
+        current.risk_scope_id == historical.risk_scope_id &&
+        current.state_revision >= historical.state_revision &&
+        (historical.broker_trade_id.empty() || historical.broker_trade_id == current.broker_trade_id) &&
+        (current.state_revision != historical.state_revision ||
+         detail::physical_trade_to_json(current) == detail::physical_trade_to_json(historical));
+}
 inline nlohmann::json completion_anchor(const JournalEvent& event, const nlohmann::json& payload) {
     return {{"version", 1}, {"event_id", event.event_id}, {"event_key", event.idempotency_key},
             {"aggregate_id", event.aggregate_id}, {"revision", event.state_revision}, {"payload", payload}};
@@ -54,6 +71,13 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
     const auto& payload = document.at("payload");
     const auto payload_type = document.at("payload_type").get<std::string>();
     if (payload_type == "PHYSICAL_SETTLEMENT_CONFIRMED") {
+        if (!anchor) throw std::invalid_argument("physical settlement binding anchor is missing");
+        if (anchor->size() > 2 * notification_max_bytes)
+            throw std::invalid_argument("oversize physical settlement binding anchor");
+        const auto binding = nlohmann::json::parse(*anchor);
+        if (binding.at("version") != 1) throw UnsupportedSchema{};
+        if (binding != physical_anchor(event, payload))
+            throw std::invalid_argument("physical notification historical binding conflict");
         const auto& settlement = payload.at("settlement");
         const auto& physical = payload.at("physical_trade");
         const auto settlement_id = settlement.at("settlement").at("settlement_id").get<std::uint64_t>();
@@ -67,10 +91,10 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
         if (!canonical_trade.found()) throw std::invalid_argument("canonical physical trade is missing");
         if (detail::settlement_record_to_json(*canonical_settlement.value) != settlement)
             throw std::invalid_argument("physical notification settlement payload mismatch");
-        if (detail::physical_trade_to_json(*canonical_trade.value) != physical)
-            throw std::invalid_argument("physical notification trade payload mismatch");
-        if (event.payload != settlement.at("settlement"))
-            throw std::invalid_argument("physical notification journal payload mismatch");
+        const auto historical_trade = detail::physical_trade_from_json(binding.at("payload").at("physical_trade"));
+        if (!historical_trade.valid() || detail::physical_trade_to_json(historical_trade) != physical ||
+            !physical_identity_compatible(historical_trade, *canonical_trade.value))
+            throw std::invalid_argument("physical notification trade binding mismatch");
         if (canonical_settlement.value->settlement.trade_id != trade_id ||
             canonical_settlement.value->settlement.execution_group_id != canonical_trade.value->group_id ||
             canonical_settlement.value->settlement.intent_id != canonical_trade.value->intent_id)
@@ -209,6 +233,14 @@ inline StorageResult TradingSystemStorage::UnitOfWork::append_notification(
             const auto binding = put_immutable(m_storage.m_outbox_meta,
                 n::completion_anchor_key(event), n::completion_anchor(event, payload).dump());
             if (!binding.succeeded()) return binding;
+        } else if (type == "PHYSICAL_SETTLEMENT_CONFIRMED") {
+            // Preserve writer-specific journal payload while anchoring exact physical facts.
+            const auto bytes = n::physical_anchor(event, payload).dump();
+            if (bytes.size() > 2 * notification_max_bytes)
+                return fail({StorageResultKind::INVALID_ARGUMENT, "oversize physical settlement binding anchor"});
+            const auto binding = put_immutable(m_storage.m_outbox_meta,
+                n::physical_anchor_key(event), bytes);
+            if (!binding.succeeded()) return binding;
         }
         for (const auto& entry : config.at("consumers")) {
             if (sequence == std::numeric_limits<std::uint64_t>::max())
@@ -256,7 +288,9 @@ inline StorageReadResult<DurableNotification> TradingSystemStorage::notification
         const auto event = detail::notifications::canonical_reference(value, m_journal.find(
             value.document.at("canonical_event_key").get<std::string>()));
         detail::notifications::canonical_payload_reference(*this, value, event,
-            m_outbox_meta.find(detail::notifications::completion_anchor_key(event)));
+            value.document.at("payload_type") == "EXECUTION_GROUP_COMPLETED"
+                ? m_outbox_meta.find(detail::notifications::completion_anchor_key(event))
+                : m_outbox_meta.find(detail::notifications::physical_anchor_key(event)));
         return {StorageResultKind::APPLIED, std::move(value), {}};
     } catch (const detail::notifications::UnsupportedSchema& error) {
         return {StorageResultKind::UNSUPPORTED_SCHEMA, {}, error.what()};
@@ -310,7 +344,9 @@ inline StorageCollectionResult<DurableNotification> TradingSystemStorage::pendin
             const auto event = n::canonical_reference(value, m_journal.find(
                 value.document.at("canonical_event_key").get<std::string>()));
             n::canonical_payload_reference(*this, value, event,
-                m_outbox_meta.find(n::completion_anchor_key(event)));
+                value.document.at("payload_type") == "EXECUTION_GROUP_COMPLETED"
+                    ? m_outbox_meta.find(n::completion_anchor_key(event))
+                    : m_outbox_meta.find(n::physical_anchor_key(event)));
         }
         return result;
     } catch (const n::UnsupportedSchema& error) {
@@ -339,7 +375,9 @@ inline StorageResult TradingSystemStorage::UnitOfWork::acknowledge_notification(
         const auto event = n::canonical_reference(value, m_storage.m_journal.find(
             value.document.at("canonical_event_key").get<std::string>(), m_transaction));
         n::canonical_payload_reference(m_storage, value, event,
-            m_storage.m_outbox_meta.find(n::completion_anchor_key(event), m_transaction), &m_transaction);
+            value.document.at("payload_type") == "EXECUTION_GROUP_COMPLETED"
+                ? m_storage.m_outbox_meta.find(n::completion_anchor_key(event), m_transaction)
+                : m_storage.m_outbox_meta.find(n::physical_anchor_key(event), m_transaction), &m_transaction);
         if (value.notification_id != receipt.notification_id || value.consumer_id != receipt.consumer_id ||
             value.source_namespace != receipt.source_namespace || *bytes != receipt.envelope_bytes)
             return fail({StorageResultKind::CONFLICT, "receipt envelope conflicts with canonical notification"});
