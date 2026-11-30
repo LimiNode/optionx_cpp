@@ -610,6 +610,23 @@ TEST_F(MarketFeed, CrossedMidAndOverflowingQuotesNeverBecomeEvidence) {
     provider->on_tick_data()(std::move(batch));
     EXPECT_FALSE(book->select("EURUSD", 0).quote);
 }
+TEST_F(MarketFeed, ReentrantClockCannotRelabelAnOldBatchWithANewReadyEpoch) {
+    bool reconnect = false;
+    binding = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
+        SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD",
+            SimulatorPriceSide::REFERENCE, 2, 100}, [&] {
+                if (reconnect) {
+                    reconnect = false;
+                    provider->status(md::MarketDataStreamStatus::DISCONNECTED);
+                    ready();
+                }
+                return now;
+            });
+    ready(); reconnect = true; provider->emit(0, 100);
+    EXPECT_EQ(book->ready_epoch(binding->generation()), 2u);
+    EXPECT_FALSE(book->select("EURUSD", 0).quote);
+    provider->emit(0, 101); EXPECT_EQ(book->select("EURUSD", 0).quote->ready_epoch, 2u);
+}
 TEST(SimulatorMultiSourceTest, EmptyLegacySelectorRetainsConstructorValidation) {
     EXPECT_THROW(SimulatorCore((SimulatorAccountConfig{"a", CurrencyType::USD, 2, 10000}), {},
         policy(), SimulatorCore::quote_selector_t{}), std::invalid_argument);

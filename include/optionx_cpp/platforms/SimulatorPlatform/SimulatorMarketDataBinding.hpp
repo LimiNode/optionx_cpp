@@ -128,8 +128,8 @@ private:
                 if (!on_owner(value) || !matches(batch.subscription)) return;
                 try {
                     if (batch.items.size() > 4096 || batch.price_digits != config.price_decimals) { value->block(); return; }
-                    const auto received = clock();
                     const auto epoch = value->ready_epoch(generation);
+                    const auto received = clock();
                     for (const auto& tick : batch.items) {
                         if (tick.time_ms > static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()) ||
                             tick.has_flag(MarketDataFlags::HISTORICAL) || tick.has_flag(MarketDataFlags::BACKFILL)) continue;
