@@ -19,8 +19,8 @@ Batch 7A merged through PR #193 as `e81a43db85a31d6828fac72422e0fc5d384e718a`.
 [Batch 7C-B](trading-system-batch7c-b.md) adds bound durable receipts and offline
 known-ID queries. [7D-B](trading-system-batch7d-b.md) integrates the offline
 platform owner and existing logical completion; it is not a live runtime.
-The next architecture gate is [7E-0](trading-system-batch7e.md): approve durable
-delivery contracts before the separate outbox (7E-A) and recovery-index (7E-B)
+The approved architecture gate is [7E-0](trading-system-batch7e.md): durable
+delivery contracts precede the separate [outbox (7E-A)](trading-system-batch7e-a.md) and recovery-index (7E-B)
 code PRs. Neither is authorized for automatic merge or production execution.
 Every later stage must
 preserve the existing broker, Router, task and storage contracts; no live
