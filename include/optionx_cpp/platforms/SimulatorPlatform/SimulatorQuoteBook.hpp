@@ -154,7 +154,11 @@ public:
                     old.provider_key == tick.provider_key && old.provider_instance == tick.provider_instance &&
                     old.provider_received_ms == tick.provider_received_ms && old.price_decimals == tick.price_decimals &&
                     old.price_side == tick.price_side && old.provider_symbol == tick.provider_symbol &&
-                    old.compatibility_profile == tick.compatibility_profile;
+                    old.compatibility_profile == tick.compatibility_profile && old.source_key == tick.source_key &&
+                    old.subscription_identity == tick.subscription_identity &&
+                    old.selection_policy_version == tick.selection_policy_version &&
+                    old.selection_policy == tick.selection_policy && old.source_plan == tick.source_plan &&
+                    old.source_priorities == tick.source_priorities && old.rejected_sources == tick.rejected_sources;
                 if (!same) block();
                 return same;
             }
@@ -224,6 +228,7 @@ public:
                     result.quote->selection_policy = plan->second.policy == SimulatorSourcePolicy::PRIMARY_ONLY
                         ? "PRIMARY_ONLY" : "FALLBACK_ON_SOURCE_FAILURE";
                     result.quote->source_plan = keys;
+                    result.quote->source_priorities.clear();
                     for (const auto& e2 : plan->second.entries) result.quote->source_priorities.push_back(e2.priority);
                     result.quote->rejected_sources = std::move(rejected);
                     return result;

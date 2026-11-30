@@ -601,6 +601,22 @@ TEST(SimulatorMultiSourceTest, RepeatedPriceStillRetainsAnExplicitReplayIdentity
     tick.price_units = 10001; EXPECT_FALSE(book->observe(generation, tick));
     EXPECT_EQ(book->select("EURUSD", 0).availability, SimulatorQuoteAvailability::BLOCKED);
 }
+TEST(SimulatorMultiSourceTest, ExplicitReplayConflictsIncludeProvenanceNotOnlyFinancialBytes) {
+    for (int scenario = 0; scenario < 7; ++scenario) {
+        auto book = std::make_shared<SimulatorQuoteBook>(); const auto generation = book->bind("EURUSD", 100);
+        book->accept(generation, true); book->status(generation, true, 0);
+        SimulatorTick tick{"EURUSD", 0, 10000, 1000}; ASSERT_TRUE(book->observe(generation, tick));
+        if (scenario == 0) tick.source_key = "changed";
+        if (scenario == 1) tick.subscription_identity = "changed";
+        if (scenario == 2) tick.selection_policy_version = 2;
+        if (scenario == 3) tick.selection_policy = "changed";
+        if (scenario == 4) tick.source_plan = {"changed"};
+        if (scenario == 5) tick.source_priorities = {999};
+        if (scenario == 6) tick.rejected_sources = {"changed"};
+        EXPECT_FALSE(book->observe(generation, tick));
+        EXPECT_EQ(book->select("EURUSD", 0).availability, SimulatorQuoteAvailability::BLOCKED);
+    }
+}
 TEST_F(MarketFeed, CrossedMidAndOverflowingQuotesNeverBecomeEvidence) {
     bind(SimulatorPriceSide::MID); ready();
     auto batch = std::make_unique<md::TickDataBatch>(); batch->subscription = provider->handle;
