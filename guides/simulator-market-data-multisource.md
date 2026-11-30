@@ -1,7 +1,8 @@
 # Simulator Market Data SIM-3C: Multi-Source Contract
 
-Status: design-only Draft for review. This document extends the offline SIM-3A /
-SIM-3B contract; it does not change the current implementation. No SIM-4,
+Status: reviewed contract (#207); first offline implementation is Draft for review.
+This document extends the offline SIM-3A / SIM-3B contract. The implemented
+subset and remaining gates are listed below. No SIM-4,
 production scheduler, durable simulator history, broker adapter or Trading
 System integration is authorized by this stage.
 
@@ -264,10 +265,112 @@ current FX/account values.
 16. Late evidence cannot repaint a terminal result or notify twice.
 17. Exact script replay produces byte-equivalent provenance and outcomes.
 
-## Implementation Gate
+## First Implementation (Offline Draft)
 
-SIM-3C is complete only after independent review of this contract and matrix.
-A later implementation must use existing Router/provider ownership, owner-thread
+Public include remains `<optionx_cpp/simulator_market_data.hpp>`. Existing
+single-source `bind(symbol, max_age)`, two-argument selectors and aggregate
+initializers remain supported. Explicit multi-source use requires:
+
+```cpp
+using namespace optionx::platforms;
+auto book = std::make_shared<SimulatorQuoteBook>();
+SimulatorSourcePlanEntry primary{1, "EURUSD.raw", SimulatorPriceSide::REFERENCE, 2, 10};
+SimulatorSourcePlanEntry backup{2, "EURUSD.alt", SimulatorPriceSide::REFERENCE, 2, 20};
+if (!book->configure_sources("EURUSD", {primary, backup},
+        SimulatorSourcePolicy::FALLBACK_ON_SOURCE_FAILURE))
+    throw std::invalid_argument("source plan");
+// Providers 1 and 2 must already be registered with the existing Router.
+SimulatorMarketDataConfig first{optionx::market_data::MarketDataProviderId{1},
+    primary.provider_symbol, "EURUSD", primary.side, primary.price_decimals, 100};
+first.source_priority = primary.priority;
+SimulatorMarketDataConfig second{optionx::market_data::MarketDataProviderId{2},
+    backup.provider_symbol, "EURUSD", backup.side, backup.price_decimals, 100};
+second.source_priority = backup.priority;
+// Create two scoped SimulatorMarketDataBinding instances with these configs,
+// the same book, Router and owner clock, retaining both provider objects.
+// Use book->asof_selector() in the existing SimulatorCore constructor.
+// Append bounded_wait_ms to SimulatorExecutionConfig, e.g. {0, 0, 100, 16, 100}.
+```
+
+`configure_sources()` freezes a bounded plan before binding. It sorts by
+explicit priority, rejects duplicate keys/priorities and permits only the
+`identity-v1` profile with identical side and decimals across the plan. The host
+asserts that provider symbols describe the same canonical instrument. No scale
+conversion, implicit midpoint substitution or cross-source settlement is
+implemented. Unknown profiles fail closed. The first implementation supports
+PRIMARY_ONLY and FALLBACK_ON_SOURCE_FAILURE, not FALLBACK_AFTER_DEADLINE.
+An unbound/unobserved primary, or a READY primary with missing/stale/malformed
+data, is not proof of source failure. Only an observed non-READY status or
+explicit teardown permits fallback. Selection retains the ordered source keys,
+priorities, policy name/revision and failure reasons in opening evidence.
+
+Binding generation is never reused. Every non-READY -> READY transition starts
+an explicit epoch; repeated READY while already ready does not. Observations
+carry source key, provider symbol/instance, subscription identity, generation
+and epoch. `observe(generation, epoch, tick)` rejects mismatched tokens before
+changing evidence. Exact replay IDs/bytes are duplicates; conflicting bytes
+block the book. Locally generated IDs and A -> B -> A behavior remain supported.
+
+The existing Router tick/status DTOs have **no upstream transport-epoch field**.
+They are ordered owner-loop observations: the binding assigns the current
+epoch at callback ingress. It does not claim to authenticate the origin of an
+untagged provider tick internally retained across reconnect. A host introducing
+an additional observation queue must capture generation/epoch at ingress and
+use the explicit-token overload on replay, never relabel an old observation
+with the current epoch. Providers remain responsible for their ordered callback
+contract. Old subscription handles, dead bindings and stale explicit epoch
+tokens are rejected; no Router/provider API has been changed.
+
+`asof_selector()` receives `(symbol, price_time_ms, receive_cutoff_ms,
+opening_quote)`. Opening selects by priority. Closing selects the exact opening
+generation/epoch directly, so primary recovery cannot displace an opened
+backup. STICKY_SOURCE_STRICT is the only implemented settlement policy;
+reconnect/cross-source continuity authorization is deferred. The two-argument
+legacy selector retains zero-wait selection; multi-source closing/waiting must
+use the explicit as-of selector to preserve source selection and late evidence.
+Zero-wait timing is unchanged. The explicit epoch check also closes a gap in
+the older single-source implementation: a disconnect/reconnect could previously
+settle with a fresh tick merely because the binding generation was unchanged.
+Strict settlement now rejects that epoch change on both selector paths. This
+is an intentional fail-closed enforcement of the reviewed sticky contract,
+not authorization to infer continuity from a reused provider object.
+
+Positive `bounded_wait_ms` collects evidence until the deadline, rather than
+finalizing on the first arriving price. The existing core calendar schedules
+one settlement at that deadline, with no polling, sleep or new scheduler.
+The economic `expiry_ms` stays fixed. Both the binding and core freshness
+limits are evaluated against economic expiry, not finalization time.
+`wait_deadline_ms` and `finalization_ms` are separate trade facts;
+`settlement_ms` remains actual successful finalization time and is absent for
+UNRESOLVED. Exposure and active slots remain occupied throughout waiting and
+after UNRESOLVED. The response delay begins at finalization. All expiry + wait
++ response arithmetic is checked before reservation. A coarse clock advance
+still evaluates the calendar event at its own deadline; later receives cannot
+leak into it. At equal owner time, the host's observation-before-advance order
+determines which evidence exists, and is part of the replay script.
+
+Tests in [simulator_market_data_test.cpp](../tests/simulator/simulator_market_data_test.cpp)
+exercise actual Router paths with two fake providers plus explicit-token replay:
+priority, enabled/disabled fallback, missing/stale primary, sticky backup,
+disconnect/reconnect, stale epoch/identity, teardown/rebind, late pre-expiry and
+post-expiry prices, inclusive deadline, coarse advance, zero waiting, overflow,
+shutdown exposure, no repaint/duplicate callback, and byte-equivalent replay.
+Existing side/scale, bounds, callback lifetime and integer-ledger tests remain.
+Replay fixes provider-instance identities in its script; live runtime instance
+IDs are not silently rebound to replay instances. No new durable schema or
+history store is introduced.
+
+Space remains bounded by existing lifetime event/binding budgets plus a bounded
+source plan. Selection scans bounded source/event lists, O(B^2 + E) per decision
+in the worst case, plus bounded key/provenance copying. No unbounded history is copied. All operations
+remain owner-thread confined, and the host owns Router/provider lifetime.
+
+## Remaining Gates
+
+The first implementation needs independent review and exact-head Windows/Ubuntu
+CI before merge. Deferred policies need their own compatibility/continuity tests;
+the full future matrix is not a claim of implemented cross-source settlement.
+Later extensions must use existing Router/provider ownership, owner-thread
 dispatch and fixed-point simulator money rules. It must not add a second ledger,
 scheduler or source registry duplicating those contracts.
 

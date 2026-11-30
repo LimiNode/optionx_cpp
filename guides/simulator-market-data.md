@@ -2,7 +2,7 @@
 
 Status: offline Draft. Public entry: `<optionx_cpp/simulator_market_data.hpp>`.
 The separate [SIM-3C multi-source contract](simulator-market-data-multisource.md)
-is design-only and is not implemented here.
+describes the first explicit multi-source/expiry-wait extension and its limits.
 This composes the existing Router/provider API with SIM-2; it does not create
 a `BaseTradingApi`, a production runtime, a scheduler or a second ledger.
 The immutable fixture and `<optionx_cpp/simulator.hpp>` remain supported.
@@ -14,8 +14,9 @@ Use a shared-owned `SimulatorQuoteBook` and one scoped
 `BaseMarketDataProvider` objects with `MarketDataRouter`; the binding verifies
 the stable provider key against the actual provider instance. Symbols map
 explicitly from provider to simulator. Several provider objects are supported,
-but only one selected source per instrument is allowed; there is no implicit
-fallback or cross-provider price comparison.
+but the default path allows only one selected source per instrument. SIM-3C
+requires an explicit immutable source plan and the as-of selector; there is no
+implicit fallback or cross-provider price comparison.
 
 Example wiring with an already configured provider (no broker submission):
 
@@ -71,7 +72,7 @@ delivery. Destroying the book makes the selector return no quote.
 
 `SimulatorQuoteBook` is the separate SIM-3B selector. Its first policy is strict
 as-of, **zero waiting** and **no fallback**. Positive waiting windows or source
-alternatives require a separately reviewed extension, not hidden defaults.
+alternatives use the explicit SIM-3C configuration, never hidden defaults.
 
 - `SUBSCRIBED` acknowledges a route; it does not imply `READY` or a price.
 - A READY status does not synthesize a quote. A fresh delivered quote is needed.
@@ -97,7 +98,7 @@ alternatives require a separately reviewed extension, not hidden defaults.
   Tick batch precision must match the configuration; mismatch blocks the book.
 - Quote evidence retains stable provider key, runtime provider instance,
   binding generation, chosen side, precision and observation ID. Once open,
-  a trade can settle only against identical source/generation/side/precision.
+  a trade can settle only against identical source/generation/READY epoch/side/precision.
   Rebinding cannot silently introduce an incompatible fallback.
 
 The route requests live-only ticks, not history prefill/recovery. Existing
@@ -119,8 +120,8 @@ settle this trade retroactively. The zero-wait policy does not enqueue another
 settlement attempt. Confirmed opening/settlement facts remain immutable under
 duplicates, late conflicting ticks, reconnect and repeated `process()`.
 
-Core's only new dependency is a selector function returning an optional owned
-`SimulatorTick` snapshot at `(symbol, event_ms)`. No money calculation, frozen
+Core accepts a selector function returning an optional owned `SimulatorTick`
+snapshot at `(symbol, event_ms)`, or the SIM-3C explicit as-of request. No money calculation, frozen
 payout, event-calendar ordering, response delay, checked arithmetic or
 reservation lifecycle was replaced. Core rejects future/malformed snapshots
 and incompatible close provenance. Custom selectors must obey the same
@@ -183,8 +184,9 @@ These are proposals, not implemented persistence or DTO adapters:
    once at the boundary under the persisted normalization profile; profit means
    net P&L, not returned stake. Reject unrepresentable values or carry exact
    sidecar evidence rather than round-trip ledger money through `double`.
-3. Review any positive bounded waiting, source fallback and skew policy with
-   receive-time evidence, compatible price semantics and explicit finalization.
+3. Review further waiting/fallback/continuity and skew policies with receive-time
+   evidence, compatible price semantics and explicit finalization; the first
+   SIM-3C subset does not authorize cross-source settlement or clock correction.
 
 No real-time scheduler, JSON config adapter, durable simulator history, live
 trading, SIM-4 facade or Trading System integration is authorized by SIM-3.

@@ -330,7 +330,7 @@ TEST(SimulatorQuoteBookTest, SelectorDoesNotKeepDestroyedOwnerAlive) {
     EXPECT_TRUE(weak.expired()); EXPECT_FALSE(select("EURUSD", 0));
 }
 TEST(SimulatorQuoteBookTest, ClosingRequiresCompatiblePriceSemanticsEvenForCustomSelectors) {
-    for (int scenario = 0; scenario < 5; ++scenario) {
+    for (int scenario = 0; scenario < 10; ++scenario) {
         auto selector = [scenario](const std::string& symbol, std::int64_t when) {
             SimulatorTick quote{symbol, when, when == 0 ? 100 : 101};
             if (when != 0) {
@@ -339,6 +339,11 @@ TEST(SimulatorQuoteBookTest, ClosingRequiresCompatiblePriceSemanticsEvenForCusto
                 if (scenario == 2) quote.source_generation = 1;
                 if (scenario == 3) quote.price_decimals = 1;
                 if (scenario == 4) quote.price_side = SimulatorPriceSide::BID;
+                if (scenario == 5) quote.provider_symbol = "another.raw";
+                if (scenario == 6) quote.ready_epoch = 1;
+                if (scenario == 7) quote.source_key = "another-source";
+                if (scenario == 8) quote.subscription_identity = "another-subscription";
+                if (scenario == 9) quote.compatibility_profile = "another-profile";
             }
             return std::optional<SimulatorTick>{quote};
         };
@@ -349,6 +354,311 @@ TEST(SimulatorQuoteBookTest, ClosingRequiresCompatiblePriceSemanticsEvenForCusto
         EXPECT_EQ(simulator.query(id)->unresolved_reason, SimulatorUnresolvedReason::INCOMPATIBLE_SOURCE);
         EXPECT_EQ(simulator.account().exposure_minor, 1000);
     }
+}
+
+class MultiFeed : public MarketFeed {
+protected:
+    std::shared_ptr<Provider> alternate = std::make_shared<Provider>();
+    std::unique_ptr<SimulatorMarketDataBinding> secondary;
+    SimulatorSourcePlanEntry primary{1, "EURUSD.raw", SimulatorPriceSide::REFERENCE, 2, 10};
+    SimulatorSourcePlanEntry backup{2, "EURUSD.alt", SimulatorPriceSide::REFERENCE, 2, 20};
+    void SetUp() override {
+        MarketFeed::SetUp();
+        ASSERT_TRUE(router.register_provider(md::MarketDataProviderId{2}, *alternate));
+    }
+    void plan(SimulatorSourcePolicy policy = SimulatorSourcePolicy::FALLBACK_ON_SOURCE_FAILURE) {
+        ASSERT_TRUE(book->configure_sources("EURUSD", {backup, primary}, policy));
+        secondary = make_binding(alternate, backup);
+        binding = make_binding(provider, primary);
+    }
+    std::unique_ptr<SimulatorMarketDataBinding> make_binding(const std::shared_ptr<Provider>& p,
+                                                            const SimulatorSourcePlanEntry& e) {
+        SimulatorMarketDataConfig config{md::MarketDataProviderId{e.provider_key}, e.provider_symbol,
+            "EURUSD", e.side, e.price_decimals, 100};
+        config.source_priority = e.priority;
+        return std::make_unique<SimulatorMarketDataBinding>(router, p, book, config, [this] { return now; });
+    }
+    void quotes() {
+        ready(); alternate->status(md::MarketDataStreamStatus::READY);
+        provider->emit(0, 100); alternate->emit(0, 200);
+    }
+    SimulatorCore waiting(std::int64_t wait = 0) {
+        return SimulatorCore({"paper", CurrencyType::USD, 2, 100000}, {0, 0, 100, 16, wait},
+            policy(), book->asof_selector());
+    }
+    void TearDown() override {
+        secondary.reset(); binding.reset(); router.shutdown();
+    }
+};
+TEST_F(MultiFeed, ExplicitPriorityWinsIndependentlyOfBindingOrderAndPrice) {
+    plan(); quotes();
+    const auto selected = book->select("EURUSD", 0).quote;
+    ASSERT_TRUE(selected); EXPECT_EQ(selected->provider_key, 1u);
+    EXPECT_EQ(selected->source_key, primary.source_key());
+    EXPECT_EQ(selected->provider_symbol, primary.provider_symbol);
+    EXPECT_FALSE(selected->subscription_identity.empty()); EXPECT_EQ(selected->ready_epoch, 1u);
+    EXPECT_EQ(selected->source_plan, (std::vector<std::string>{primary.source_key(), backup.source_key()}));
+    EXPECT_EQ(selected->source_priorities, (std::vector<std::uint32_t>{10, 20}));
+    EXPECT_EQ(selected->selection_policy, "FALLBACK_ON_SOURCE_FAILURE");
+    EXPECT_TRUE(selected->rejected_sources.empty()); EXPECT_EQ(selected->selection_policy_version, 1u);
+}
+TEST_F(MultiFeed, FallbackRequiresExplicitFailureAndPrimaryOnlyNeverFallsBack) {
+    for (const auto policy : {SimulatorSourcePolicy::PRIMARY_ONLY, SimulatorSourcePolicy::FALLBACK_ON_SOURCE_FAILURE}) {
+        book = std::make_shared<SimulatorQuoteBook>();
+        plan(policy); quotes();
+        now = 1; provider->status(md::MarketDataStreamStatus::DISCONNECTED);
+        const auto selected = book->select("EURUSD", now).quote;
+        if (policy == SimulatorSourcePolicy::PRIMARY_ONLY) EXPECT_FALSE(selected);
+        else {
+            ASSERT_TRUE(selected); EXPECT_EQ(selected->provider_key, 2u);
+            EXPECT_EQ(selected->rejected_sources, (std::vector<std::string>{primary.source_key() + ":SOURCE_FAILURE"}));
+        }
+        secondary.reset(); binding.reset(); now = 0;
+    }
+}
+TEST_F(MultiFeed, MissingOrStalePrimaryIsNotAFailureFallbackTrigger) {
+    plan(); ready(); alternate->status(md::MarketDataStreamStatus::READY); alternate->emit(0, 200);
+    EXPECT_FALSE(book->select("EURUSD", 0).quote);
+    provider->emit(0, 100); now = 101; alternate->emit(101, 201);
+    EXPECT_EQ(book->select("EURUSD", now).availability, SimulatorQuoteAvailability::STALE);
+    EXPECT_FALSE(book->select("EURUSD", now).quote);
+}
+TEST_F(MultiFeed, StickyBackupClosesOnBackupAfterPrimaryRecovers) {
+    plan(); quotes(); provider->status(md::MarketDataStreamStatus::DISCONNECTED);
+    auto simulator = waiting(); const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60});
+    ASSERT_TRUE(simulator.process()); EXPECT_EQ(simulator.query(id)->open_quote->provider_key, 2u);
+    now = 60000; ready(); provider->emit(60000, 1); alternate->emit(60000, 201);
+    ASSERT_TRUE(simulator.advance_to(now));
+    EXPECT_EQ(simulator.query(id)->outcome, TradeState::WIN);
+    EXPECT_EQ(simulator.query(id)->close_quote->provider_key, 2u);
+}
+TEST_F(MultiFeed, SecondaryNeverClosesAPrimaryTradeAfterDisconnect) {
+    plan(); quotes(); auto simulator = waiting();
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 60000; provider->status(md::MarketDataStreamStatus::DISCONNECTED); alternate->emit(60000, 201);
+    ASSERT_TRUE(simulator.advance_to(now)); EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.account().exposure_minor, 1000); EXPECT_FALSE(simulator.query(id)->net_profit_minor);
+}
+TEST_F(MultiFeed, ReconnectRetainsGenerationButChangesEpochAndStrictSettlementFails) {
+    plan(); quotes(); const auto generation = binding->generation();
+    auto simulator = waiting(); const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 1; provider->status(md::MarketDataStreamStatus::DISCONNECTED);
+    now = 2; ready(); EXPECT_EQ(binding->generation(), generation); EXPECT_EQ(book->ready_epoch(generation), 2u);
+    EXPECT_FALSE(book->select("EURUSD", 2).quote);
+    provider->emit(2, 100); ready(); EXPECT_EQ(book->ready_epoch(generation), 2u); // Duplicate READY is not reconnect.
+    now = 60000; provider->emit(60000, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.query(id)->open_quote->ready_epoch, 1u);
+}
+TEST_F(MultiFeed, OldEpochAndWrongIdentityObservationsAreRejected) {
+    plan(); quotes(); const auto old = *book->select("EURUSD", 0).quote;
+    now = 1; provider->status(md::MarketDataStreamStatus::DISCONNECTED); ready();
+    EXPECT_FALSE(book->observe(binding->generation(), old.ready_epoch, old));
+    auto wrong = old; wrong.ready_epoch = 2; wrong.received_ms = 1; wrong.source_key = "wrong";
+    EXPECT_FALSE(book->observe(binding->generation(), 2, wrong));
+    EXPECT_FALSE(book->select("EURUSD", 1).quote);
+    provider->emit(1, 101); EXPECT_EQ(book->select("EURUSD", 1).quote->ready_epoch, 2u);
+}
+TEST_F(MultiFeed, LatePreExpiryEvidenceSettlesOnlyAtBoundedDeadline) {
+    plan(); quotes(); auto simulator = waiting(100);
+    int callbacks = 0;
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}, [&](const auto&) { ++callbacks; });
+    simulator.process(); now = 60000; simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::OPEN); EXPECT_EQ(callbacks, 0);
+    EXPECT_EQ(simulator.account().exposure_minor, 1000);
+    now = 60050; provider->emit(59999, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::OPEN);
+    now = 60100; simulator.advance_to(now);
+    const auto result = *simulator.query(id); EXPECT_EQ(result.outcome, TradeState::WIN);
+    EXPECT_EQ(result.expiry_ms, 60000); EXPECT_EQ(result.wait_deadline_ms, 60100);
+    EXPECT_EQ(result.finalization_ms, 60100); EXPECT_EQ(result.close_quote->timestamp_ms, 59999);
+    EXPECT_EQ(result.close_quote->received_ms, 60050); EXPECT_EQ(callbacks, 1);
+    now = 60101; provider->emit(59999, 1); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->outcome, TradeState::WIN); EXPECT_EQ(callbacks, 1);
+}
+TEST_F(MultiFeed, PostExpiryPriceCannotReplaceLateExpiryEvidence) {
+    plan(); quotes(); auto simulator = waiting(100);
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 60050; provider->emit(59999, 101); provider->emit(60050, 1);
+    now = 60100; simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->outcome, TradeState::WIN);
+    EXPECT_EQ(simulator.query(id)->close_quote->timestamp_ms, 59999);
+}
+TEST_F(MultiFeed, MissingExpiryEvidenceAtDeadlineStaysUnresolvedWithoutRepaint) {
+    plan(); quotes(); auto simulator = waiting(100); int callbacks = 0;
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}, [&](const auto&) { ++callbacks; });
+    simulator.process(); now = 60050; provider->emit(60050, 101);
+    now = 60100; simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.query(id)->finalization_ms, now); EXPECT_EQ(callbacks, 1);
+    now = 60101; provider->emit(60000, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.account().exposure_minor, 1000); EXPECT_EQ(callbacks, 1);
+}
+TEST_F(MultiFeed, CoarseAdvanceDoesNotAdmitArrivalsBeyondDeadline) {
+    plan(); quotes(); auto simulator = waiting(100);
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 60200; provider->emit(60000, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.query(id)->finalization_ms, 60100);
+}
+TEST_F(MultiFeed, InclusiveDeadlineAcceptsExpiryTickButZeroWaitDoesNotAcceptLateArrival) {
+    plan(); quotes(); auto simulator = waiting(100);
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 60100; provider->emit(60000, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->outcome, TradeState::WIN);
+    auto zero = waiting(); const auto other = *zero.enqueue({"EURUSD", OrderType::BUY, 1000, 60});
+    // Future owner receives cannot move this independent zero-wait scenario's opening to time zero.
+    zero.process(); EXPECT_EQ(zero.query(other)->open_quote->price_units, 10000);
+    zero.advance_to(60000); EXPECT_EQ(zero.query(other)->phase, SimulatorTradePhase::UNRESOLVED);
+}
+TEST_F(MultiFeed, FutureSourceIsRejectedAndShutdownDuringWaitKeepsExposure) {
+    plan(); quotes(); auto simulator = waiting(100);
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    now = 60000; provider->emit(60001, 101); simulator.advance_to(now);
+    EXPECT_FALSE(book->select("EURUSD", 60000).quote);
+    simulator.shutdown(); EXPECT_EQ(simulator.query(id)->phase, SimulatorTradePhase::UNRESOLVED);
+    EXPECT_EQ(simulator.account().exposure_minor, 1000); EXPECT_EQ(simulator.query(id)->finalization_ms, 60000);
+}
+TEST_F(MultiFeed, ResponseDelayStartsAtFinalizationAndNotEconomicExpiry) {
+    plan(); quotes();
+    SimulatorCore simulator({"paper", CurrencyType::USD, 2, 100000}, {0, 75, 100, 16, 100},
+        policy(), book->asof_selector());
+    int callbacks = 0;
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}, [&](const auto&) { ++callbacks; });
+    simulator.process(); now = 60100; provider->emit(60000, 101); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(id)->finalization_ms, now); EXPECT_EQ(callbacks, 0);
+    now = 60174; simulator.advance_to(now); EXPECT_EQ(callbacks, 0);
+    now = 60175; simulator.advance_to(now); EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(simulator.query(id)->callback_ms, now); simulator.process(); EXPECT_EQ(callbacks, 1);
+}
+TEST_F(MultiFeed, TeardownPermitsOpeningFallbackButCannotCloseOldGeneration) {
+    plan(); quotes(); auto simulator = waiting();
+    const auto first = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    const auto old_generation = binding->generation(); const auto callback = provider->on_tick_data();
+    const auto old_handle = provider->handle;
+    binding.reset(); EXPECT_EQ(book->select("EURUSD", 0).quote->provider_key, 2u);
+    binding = make_binding(provider, primary); EXPECT_GT(binding->generation(), old_generation);
+    ready();
+    auto stale = std::make_unique<md::TickDataBatch>(); stale->subscription = old_handle;
+    stale->symbol = old_handle.symbol; stale->type = md::MarketDataType::TICKS; stale->price_digits = 2;
+    Tick tick; tick.reference = 999; stale->items.push_back(tick);
+    callback(std::move(stale));
+    EXPECT_FALSE(book->select("EURUSD", 0).quote);
+    EXPECT_FALSE(book->status(old_generation, true, 0));
+    now = 60000; ready(); provider->emit(60000, 101); alternate->emit(60000, 201); simulator.advance_to(now);
+    EXPECT_EQ(simulator.query(first)->phase, SimulatorTradePhase::UNRESOLVED);
+}
+TEST(SimulatorMultiSourceTest, InvalidPlanAndSourceRebindingAreRejected) {
+    const SimulatorSourcePlanEntry a{1, "raw", SimulatorPriceSide::REFERENCE, 2, 1};
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        auto book = std::make_shared<SimulatorQuoteBook>(); auto b = a; b.provider_key = 2; b.priority = 2;
+        if (scenario == 0) b.priority = a.priority;
+        if (scenario == 1) b.side = SimulatorPriceSide::BID;
+        if (scenario == 2) b.price_decimals = 3;
+        if (scenario == 3) b.compatibility_profile = "convert-v1";
+        if (scenario == 4) b = a;
+        EXPECT_FALSE(book->configure_sources("X", {a, b}));
+    }
+    auto book = std::make_shared<SimulatorQuoteBook>(); ASSERT_TRUE(book->configure_sources("X", {a}));
+    EXPECT_FALSE(book->configure_sources("X", {a})); EXPECT_EQ(book->bind("X", 100), 0u);
+    auto other = a; other.provider_symbol = "other"; EXPECT_EQ(book->bind("X", 100, other), 0u);
+    EXPECT_NE(book->bind("X", 100, a), 0u); EXPECT_EQ(book->bind("X", 100, a), 0u);
+}
+TEST(SimulatorMultiSourceTest, WaitOverflowFailsBeforeReservationAndNegativeWaitIsInvalid) {
+    EXPECT_THROW(SimulatorCore((SimulatorAccountConfig{"a", CurrencyType::USD, 2, 10000}),
+        (SimulatorExecutionConfig{0, 0, 0, 16, -1}), policy(), SimulatorQuoteFixture({})), std::invalid_argument);
+    SimulatorCore simulator({"a", CurrencyType::USD, 2, 10000},
+        {0, 0, 100, 16, (std::numeric_limits<std::int64_t>::max)()}, policy(), SimulatorQuoteFixture({}));
+    const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}); simulator.process();
+    EXPECT_EQ(simulator.query(id)->error, TradeErrorCode::INVALID_EXPIRY_TIME);
+    EXPECT_EQ(simulator.account().reserved_minor, 0); EXPECT_EQ(simulator.account().exposure_minor, 0);
+}
+TEST(SimulatorMultiSourceTest, ExplicitObservationReplayIsIdempotentAndConflictsFailClosed) {
+    auto book = std::make_shared<SimulatorQuoteBook>(); const auto generation = book->bind("EURUSD", 100);
+    book->accept(generation, true); book->status(generation, true, 0);
+    SimulatorTick tick{"EURUSD", 0, 10000, 1000};
+    ASSERT_TRUE(book->observe(generation, 1, tick));
+    book->status(generation, true, 1); // A duplicate READY cannot start a new epoch.
+    EXPECT_TRUE(book->observe(generation, 1, tick));
+    EXPECT_EQ(book->select("EURUSD", 1).quote->observation_id, 1000u);
+    tick.price_units = 10001; EXPECT_FALSE(book->observe(generation, 1, tick));
+    EXPECT_EQ(book->select("EURUSD", 1).availability, SimulatorQuoteAvailability::BLOCKED);
+}
+TEST(SimulatorMultiSourceTest, LocallyAllocatedObservationCannotReuseAnExplicitReplayId) {
+    auto book = std::make_shared<SimulatorQuoteBook>(); const auto generation = book->bind("EURUSD", 100);
+    book->accept(generation, true); book->status(generation, true, 0);
+    SimulatorTick tick{"EURUSD", 0, 10000, 3}; ASSERT_TRUE(book->observe(generation, tick));
+    tick.price_units = 10001; tick.observation_id = 0; ASSERT_TRUE(book->observe(generation, tick));
+    EXPECT_EQ(book->select("EURUSD", 0).quote->observation_id, 4u);
+}
+TEST(SimulatorMultiSourceTest, RepeatedPriceStillRetainsAnExplicitReplayIdentityForConflictDetection) {
+    auto book = std::make_shared<SimulatorQuoteBook>(); const auto generation = book->bind("EURUSD", 100);
+    book->accept(generation, true); book->status(generation, true, 0);
+    SimulatorTick tick{"EURUSD", 0, 10000, 1000}; ASSERT_TRUE(book->observe(generation, tick));
+    tick.observation_id = 1001; ASSERT_TRUE(book->observe(generation, tick));
+    EXPECT_EQ(book->select("EURUSD", 0).quote->observation_id, 1001u);
+    tick.price_units = 10001; EXPECT_FALSE(book->observe(generation, tick));
+    EXPECT_EQ(book->select("EURUSD", 0).availability, SimulatorQuoteAvailability::BLOCKED);
+}
+TEST_F(MarketFeed, CrossedMidAndOverflowingQuotesNeverBecomeEvidence) {
+    bind(SimulatorPriceSide::MID); ready();
+    auto batch = std::make_unique<md::TickDataBatch>(); batch->subscription = provider->handle;
+    batch->symbol = provider->handle.symbol; batch->price_digits = 2;
+    Tick tick; tick.bid = 101; tick.ask = 100; batch->items.push_back(tick);
+    tick.bid = (std::numeric_limits<double>::max)(); tick.ask = tick.bid; batch->items.push_back(tick);
+    provider->on_tick_data()(std::move(batch));
+    EXPECT_FALSE(book->select("EURUSD", 0).quote);
+}
+TEST(SimulatorMultiSourceTest, EmptyLegacySelectorRetainsConstructorValidation) {
+    EXPECT_THROW(SimulatorCore((SimulatorAccountConfig{"a", CurrencyType::USD, 2, 10000}), {},
+        policy(), SimulatorCore::quote_selector_t{}), std::invalid_argument);
+}
+TEST(SimulatorMultiSourceTest, SameScriptReplaysExactProvenanceOutcomeAndCallbackBytes) {
+    auto run = [] {
+        auto book = std::make_shared<SimulatorQuoteBook>();
+        SimulatorSourcePlanEntry p{1, "raw", SimulatorPriceSide::REFERENCE, 2, 1};
+        SimulatorSourcePlanEntry b{2, "alt", SimulatorPriceSide::REFERENCE, 2, 2};
+        if (!book->configure_sources("EURUSD", {b, p}, SimulatorSourcePolicy::FALLBACK_ON_SOURCE_FAILURE))
+            throw std::runtime_error("replay plan");
+        const auto first = book->bind("EURUSD", 100, p, 11);
+        const auto second = book->bind("EURUSD", 100, b, 22);
+        for (const auto gen : {first, second}) { book->accept(gen, true); book->status(gen, true, 0); }
+        auto emit = [&](std::uint64_t gen, const SimulatorSourcePlanEntry& entry,
+                        std::int64_t source, std::int64_t receive, std::int64_t value, std::size_t id) {
+            SimulatorTick tick{"EURUSD", source, value, id}; tick.received_ms = receive;
+            tick.provider_key = entry.provider_key; tick.provider_symbol = entry.provider_symbol;
+            tick.provider_instance = entry.provider_key * 11; tick.price_decimals = entry.price_decimals;
+            tick.compatibility_profile = entry.compatibility_profile;
+            if (!book->observe(gen, 1, std::move(tick))) throw std::runtime_error("replay quote");
+        };
+        emit(first, p, 0, 0, 10000, 10); emit(second, b, 0, 0, 20000, 20);
+        book->status(first, false, 1);
+        SimulatorCore simulator({"a", CurrencyType::USD, 2, 100000}, {0, 0, 100, 16, 100},
+            policy(), book->asof_selector(), 1);
+        auto evidence = [](const SimulatorTick& q) {
+            return nlohmann::json{{"source", q.source_key}, {"identity", q.subscription_identity},
+                {"generation", q.source_generation}, {"epoch", q.ready_epoch}, {"instance", q.provider_instance},
+                {"symbol", q.provider_symbol}, {"side", static_cast<int>(q.price_side)}, {"scale", q.price_decimals},
+                {"id", q.observation_id}, {"source_ms", q.timestamp_ms}, {"receive_ms", q.received_ms},
+                {"price", q.price_units}, {"profile", q.compatibility_profile}, {"plan", q.source_plan},
+                {"priorities", q.source_priorities}, {"rejected", q.rejected_sources},
+                {"policy", q.selection_policy}, {"policy_version", q.selection_policy_version}};
+        };
+        std::string bytes;
+        const auto id = *simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60}, [&](const SimulatorTrade& t) {
+            bytes = nlohmann::json{{"open", evidence(*t.open_quote)}, {"close", evidence(*t.close_quote)},
+                {"expiry", *t.expiry_ms}, {"deadline", *t.wait_deadline_ms}, {"final", *t.finalization_ms},
+                {"callback", *t.callback_ms}, {"outcome", static_cast<int>(t.outcome)},
+                {"profit", *t.net_profit_minor}}.dump();
+        });
+        simulator.process(); emit(second, b, 60001, 60051, 20100, 21);
+        simulator.advance_to(60101);
+        EXPECT_EQ(simulator.query(id)->outcome, TradeState::WIN);
+        EXPECT_EQ(simulator.account().balance_minor, 100750);
+        return bytes;
+    };
+    const auto first = run(); EXPECT_FALSE(first.empty()); EXPECT_EQ(first, run());
 }
 } // namespace
 int main(int argc, char** argv) { testing::InitGoogleTest(&argc, argv); return RUN_ALL_TESTS(); }
