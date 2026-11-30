@@ -191,9 +191,10 @@ Every batch requires:
 The separate Batch 5A, 5B, 5C, 7A, 7B and 7C-A review gates are complete. Stop
 after each independent review. The later offline 7D integration does not waive
 the separate 7E outbox/index review gates or authorize live execution.
-SIM-3C is a separate documentation-only gate for multi-source simulator quote
-provenance, fallback and deterministic expiry evidence. It does not authorize
-SIM-4 or implementation changes to the current single-source adapter.
+SIM-3C has its own reviewed contract (#207) and separate Draft implementation
+gate for multi-source simulator provenance, fallback and deterministic expiry
+evidence. The first offline subset preserves single-source defaults and does
+not authorize SIM-4 or Trading System integration.
 These stages do not include live Polymarket integration, an exchange
 orderbook/position engine, a GUI/graph editor, an FX aggregation engine, or a
 new scheduler/event bus.
