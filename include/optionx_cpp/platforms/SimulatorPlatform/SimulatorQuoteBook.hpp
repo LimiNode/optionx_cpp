@@ -70,13 +70,21 @@ public:
 
     /// \brief Allocates a never-reused generation; replacement requires explicit unbind.
     std::uint64_t bind(std::string symbol, std::int64_t max_age_ms) {
+        if (!owner()) return 0;
+        return bind(std::move(symbol), max_age_ms, m_last_received);
+    }
+    /// \brief Records owner-time availability for historical generation selection.
+    std::uint64_t bind(std::string symbol, std::int64_t max_age_ms, std::int64_t bound_at_ms) {
         if (!owner() || m_blocked || symbol.empty() || symbol.size() > 64 || max_age_ms < 0 ||
-            m_sources.size() == m_max_bindings || m_plans.count(symbol)) return 0;
+            bound_at_ms < 0 || m_sources.size() == m_max_bindings || m_plans.count(symbol)) return 0;
         auto existing = m_current.find(symbol);
         if (existing != m_current.end() && m_sources[existing->second].active) return 0;
+        if (!stamp(bound_at_ms)) return 0;
         const auto index = m_sources.size();
         try {
-            m_sources.push_back({symbol, max_age_ms, true, false, {}});
+            Source source{symbol, max_age_ms, true, false, {}};
+            source.bound_at_ms = bound_at_ms;
+            m_sources.push_back(std::move(source));
             m_current[std::move(symbol)] = index;
         } catch (...) { block(); throw; }
         return index + 1;
@@ -84,7 +92,13 @@ public:
     /// \brief A planned source may rebind only after teardown, allocating a new generation.
     std::uint64_t bind(const std::string& symbol, std::int64_t max_age_ms, const SimulatorSourcePlanEntry& entry,
                        std::uint64_t provider_instance = 0) {
-        if (!owner() || m_blocked || max_age_ms < 0 || m_sources.size() == m_max_bindings) return 0;
+        if (!owner()) return 0;
+        return bind(symbol, max_age_ms, entry, provider_instance, m_last_received);
+    }
+    /// \brief Planned-source equivalent of timed bind, on the same owner clock.
+    std::uint64_t bind(const std::string& symbol, std::int64_t max_age_ms, const SimulatorSourcePlanEntry& entry,
+                       std::uint64_t provider_instance, std::int64_t bound_at_ms) {
+        if (!owner() || m_blocked || max_age_ms < 0 || bound_at_ms < 0 || m_sources.size() == m_max_bindings) return 0;
         const auto plan = m_plans.find(symbol);
         if (plan == m_plans.end()) return 0;
         const auto key = entry.source_key();
@@ -92,7 +106,9 @@ public:
         for (const auto& e : plan->second.entries) if (e.source_key() == key && e.priority == entry.priority) listed = true;
         if (!listed) return 0;
         for (const auto& source : m_sources) if (source.active && source.symbol == symbol && source.key == key) return 0;
+        if (!stamp(bound_at_ms)) return 0;
         Source source{symbol, max_age_ms, true, false, {}};
+        source.bound_at_ms = bound_at_ms;
         source.key = key;
         source.identity = std::to_string(symbol.size()) + ":" + symbol + key;
         source.spec = entry;
@@ -101,7 +117,12 @@ public:
         return m_sources.size();
     }
     void unbind(std::uint64_t generation) noexcept {
-        if (auto* source = current(generation)) source->active = false;
+        if (!owner()) return;
+        unbind_impl(generation, m_last_received);
+    }
+    /// \brief Revokes ingress now while retaining evidence strictly before teardown time.
+    void unbind(std::uint64_t generation, std::int64_t unbound_at_ms) noexcept {
+        unbind_impl(generation, unbound_at_ms);
     }
     void accept(std::uint64_t generation, bool accepted) noexcept {
         if (auto* source = current(generation)) source->accepted = accepted;
@@ -216,11 +237,12 @@ public:
                 bool failure = false;
                 for (auto it = m_sources.rbegin(); it != m_sources.rend(); ++it) {
                     if (it->symbol != request.symbol || it->key != e.source_key()) continue;
+                    if (!source_bound_at(*it, request.receive_cutoff_ms)) continue;
                     result = select_source(*it, request);
-                    failure = !it->active;
+                    bool disconnected = false;
                     for (const auto& event : it->events) if (event.received <= request.receive_cutoff_ms && event.status)
-                        failure = !event.ready;
-                    if (!it->active) failure = true;
+                        disconnected = !event.ready;
+                    failure = !source_eligible(*it, request.receive_cutoff_ms) || disconnected;
                     break;
                 }
                 if (result.quote) {
@@ -240,7 +262,11 @@ public:
         }
         const auto found = m_current.find(request.symbol);
         if (found == m_current.end()) return {};
-        return select_source(m_sources[found->second], request);
+        for (auto it = m_sources.rbegin(); it != m_sources.rend(); ++it) {
+            if (it->symbol == request.symbol && source_bound_at(*it, request.receive_cutoff_ms))
+                return select_source(*it, request);
+        }
+        return {};
     }
     /// \brief Explicit two-clock selector is required for multi-source sticky closing and waiting.
     SimulatorCore::asof_selector_t asof_selector() {
@@ -259,6 +285,7 @@ public:
         };
     }
 private:
+    friend class SimulatorMarketDataBinding;
     struct Event { std::int64_t received; bool status; bool ready; SimulatorTick tick; };
     struct Source {
         std::string symbol;
@@ -273,10 +300,20 @@ private:
         std::string identity;
         SimulatorSourcePlanEntry spec;
         std::optional<std::uint64_t> instance;
+        std::int64_t bound_at_ms = 0;
+        std::optional<std::int64_t> unbound_at_ms;
     };
     struct Plan { std::vector<SimulatorSourcePlanEntry> entries; SimulatorSourcePolicy policy; };
+    static bool source_bound_at(const Source& source, std::int64_t cutoff) noexcept {
+        return source.bound_at_ms <= cutoff;
+    }
+    static bool source_eligible(const Source& source, std::int64_t cutoff) noexcept {
+        return source_bound_at(source, cutoff) &&
+            (source.active || (source.unbound_at_ms && cutoff < *source.unbound_at_ms));
+    }
     SimulatorQuoteDecision select_source(const Source& source, const SimulatorQuoteRequest& request) const {
-        if (!source.active || !source.accepted) return {SimulatorQuoteAvailability::NOT_READY, {}};
+        if (!source_eligible(source, request.receive_cutoff_ms) || !source.accepted)
+            return {SimulatorQuoteAvailability::NOT_READY, {}};
         bool ready = false;
         std::optional<SimulatorTick> best;
         for (const auto& event : source.events) {
@@ -301,6 +338,18 @@ private:
         if (!owner() || m_blocked || !generation || generation > m_sources.size()) return nullptr;
         auto& source = m_sources[static_cast<std::size_t>(generation - 1)];
         return source.active ? &source : nullptr;
+    }
+    void fence_generation(std::uint64_t generation) noexcept {
+        if (!owner() || !generation || generation > m_sources.size()) return;
+        m_sources[static_cast<std::size_t>(generation - 1)].active = false;
+    }
+    void unbind_impl(std::uint64_t generation, std::int64_t at) noexcept {
+        if (!owner() || !generation || generation > m_sources.size()) return;
+        auto& source = m_sources[static_cast<std::size_t>(generation - 1)];
+        if (!source.active && source.unbound_at_ms) return;
+        source.active = false;
+        if (!stamp(at)) return;
+        source.unbound_at_ms = at;
     }
     bool stamp(std::int64_t value) noexcept {
         if (value < 0 || value < m_last_received) { block(); return false; }

@@ -64,7 +64,9 @@ book, not the binding/provider. Binding teardown invalidates its generation
 before resetting its scoped route; late old callbacks cannot feed a new
 generation. Teardown also explicitly disables the subscriber: Router may still
 retain it in an already prepared multi-subscriber delivery. Such a callback
-must not invoke the host's clock after the binding is destroyed. The regression
+must not invoke the host's clock after the binding is destroyed. The owner
+clock is sampled at binding creation and at timed teardown, after the
+generation has been fenced. The regression
 covers one status delivery destroying a neighboring binding before its queued
 delivery. Destroying the book makes the selector return no quote.
 

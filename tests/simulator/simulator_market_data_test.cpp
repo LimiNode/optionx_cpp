@@ -275,18 +275,24 @@ TEST_F(MarketFeed, PendingAcceptanceAfterBindingDestructionOnlyCleansUpRouterRou
 TEST_F(MarketFeed, RetainedStatusDeliveryCannotCallAClockAfterBindingTeardown) {
     std::unique_ptr<SimulatorMarketDataBinding> first, second;
     int clocks = 0;
+    int samples = 0;
+    bool armed = false;
     first = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
         SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD"},
-        [&] { ++clocks; second.reset(); return now; });
+        [&] { ++samples; if (armed) { armed = false; ++clocks; second.reset(); } return now; });
     second = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
         SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "GBPUSD"},
-        [&] { ++clocks; first.reset(); return now; });
+        [&] { ++samples; if (armed) { armed = false; ++clocks; first.reset(); } return now; });
     md::MarketDataStatusUpdate update;
     update.provider_id = provider->provider_id(); update.type = md::MarketDataType::TICKS;
     update.symbol = "EURUSD.raw"; update.status = md::MarketDataStreamStatus::READY;
     // Router retains both subscribers before invoking the first delivery.
+    const auto before_delivery = samples;
+    armed = true;
     provider->on_market_data_status()(std::move(update));
     EXPECT_EQ(clocks, 1);
+    // One delivery sample and one legitimate teardown sample, no disabled delivery.
+    EXPECT_EQ(samples - before_delivery, 2);
     EXPECT_TRUE(static_cast<bool>(first) != static_cast<bool>(second));
     first.reset(); second.reset();
 }
@@ -390,6 +396,151 @@ protected:
         secondary.reset(); binding.reset(); router.shutdown();
     }
 };
+
+nlohmann::json lifecycle_run(bool stepwise, std::int64_t detach_at, bool rebind,
+                             bool disconnect = true, bool finalize_before_equal_detach = false) {
+    std::int64_t now = 0;
+    auto provider = std::make_shared<Provider>();
+    md::MarketDataRouter router;
+    auto book = std::make_shared<SimulatorQuoteBook>();
+    EXPECT_TRUE(router.register_provider(md::MarketDataProviderId{1}, *provider));
+    const SimulatorSourcePlanEntry source{1, "EURUSD.raw", SimulatorPriceSide::REFERENCE, 2, 10};
+    EXPECT_TRUE(book->configure_sources("EURUSD", {source}));
+    SimulatorMarketDataConfig config{md::MarketDataProviderId{1}, source.provider_symbol,
+        "EURUSD", source.side, source.price_decimals, 100};
+    config.source_priority = source.priority;
+    auto make = [&] { return std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
+        config, [&] { return now; }); };
+    auto binding = make();
+    const auto old_generation = binding->generation();
+    provider->status(md::MarketDataStreamStatus::READY); provider->emit(0, 100);
+    SimulatorCore core({"paper", CurrencyType::USD, 2, 100000}, {0, 0, 100, 16, 100},
+        policy(), book->asof_selector());
+    int callbacks = 0;
+    const auto id = *core.enqueue({"EURUSD", OrderType::BUY, 1000, 60}, [&](const SimulatorTrade&) { ++callbacks; });
+    EXPECT_TRUE(core.process());
+    now = 60050; provider->emit(59999, 101);
+    if (stepwise) EXPECT_TRUE(core.advance_to(60000));
+    if (stepwise && (detach_at > 60100 || finalize_before_equal_detach)) EXPECT_TRUE(core.advance_to(60100));
+    now = detach_at;
+    if (disconnect) provider->status(md::MarketDataStreamStatus::DISCONNECTED);
+    binding.reset();
+    EXPECT_FALSE(book->status(old_generation, true, now));
+    if (rebind) {
+        binding = make();
+        provider->status(md::MarketDataStreamStatus::READY); provider->emit(60000, 99);
+        EXPECT_GT(binding->generation(), old_generation);
+    }
+    EXPECT_TRUE(core.advance_to(60250));
+    const auto result = *core.query(id);
+    nlohmann::json close = nullptr;
+    if (result.close_quote) {
+        const auto& q = *result.close_quote;
+        close = {{"source", q.source_key}, {"generation", q.source_generation}, {"epoch", q.ready_epoch},
+                 {"price", q.price_units}, {"source_ms", q.timestamp_ms}, {"receive_ms", q.received_ms}};
+    }
+    const auto& opening = *result.open_quote;
+    nlohmann::json output{{"phase", static_cast<int>(result.phase)}, {"outcome", static_cast<int>(result.outcome)},
+        {"open_source", opening.source_key}, {"open_generation", opening.source_generation},
+        {"open_epoch", opening.ready_epoch}, {"close", close}, {"exposure", core.account().exposure_minor},
+        {"balance", core.account().balance_minor}, {"final", *result.finalization_ms},
+        {"callback_ms", *result.callback_ms}, {"callbacks", callbacks}};
+    output["profit"] = result.net_profit_minor ? nlohmann::json(*result.net_profit_minor) : nlohmann::json(nullptr);
+    binding.reset(); router.shutdown();
+    return output;
+}
+TEST(SimulatorLifecycleTest, LateDetachAndRebindCannotRewriteEarlierDeadlineInCoarseAdvance) {
+    for (bool rebind : {false, true}) for (bool disconnect : {false, true}) {
+        const auto stepped = lifecycle_run(true, 60200, rebind, disconnect);
+        const auto coarse = lifecycle_run(false, 60200, rebind, disconnect);
+        EXPECT_EQ(stepped, coarse);
+        EXPECT_EQ(coarse.at("phase"), static_cast<int>(SimulatorTradePhase::SETTLED));
+        EXPECT_EQ(coarse.at("profit"), 750); EXPECT_EQ(coarse.at("exposure"), 0);
+        ASSERT_FALSE(coarse.at("close").is_null());
+        EXPECT_EQ(coarse.at("close").at("price"), 10100);
+        EXPECT_EQ(coarse.at("final"), 60100); EXPECT_EQ(coarse.at("callbacks"), 1);
+    }
+}
+TEST(SimulatorLifecycleTest, DetachAndRebindBeforeDeadlineRemainUnresolvedWithStickySource) {
+    for (bool rebind : {false, true}) {
+        const auto stepped = lifecycle_run(true, 60080, rebind);
+        const auto coarse = lifecycle_run(false, 60080, rebind);
+        EXPECT_EQ(stepped, coarse);
+        EXPECT_EQ(coarse.at("phase"), static_cast<int>(SimulatorTradePhase::UNRESOLVED));
+        EXPECT_TRUE(coarse.at("profit").is_null()); EXPECT_EQ(coarse.at("exposure"), 1000);
+        EXPECT_EQ(coarse.at("final"), 60100); EXPECT_EQ(coarse.at("callbacks"), 1);
+    }
+}
+TEST(SimulatorLifecycleTest, EqualTimestampDetachUsesExplicitObservationBeforeAdvanceOrder) {
+    for (bool rebind : {false, true}) {
+        const auto observed_first = lifecycle_run(false, 60100, rebind);
+        EXPECT_EQ(observed_first, lifecycle_run(true, 60100, rebind));
+        EXPECT_EQ(observed_first.at("phase"), static_cast<int>(SimulatorTradePhase::UNRESOLVED));
+        const auto finalized_first = lifecycle_run(true, 60100, rebind, true, true);
+        EXPECT_EQ(finalized_first.at("phase"), static_cast<int>(SimulatorTradePhase::SETTLED));
+        EXPECT_EQ(finalized_first.at("profit"), 750); EXPECT_EQ(finalized_first.at("callbacks"), 1);
+    }
+}
+TEST_F(MultiFeed, HistoricalOpeningSelectionUsesGenerationAndSourceAvailableAtCutoff) {
+    plan(); quotes();
+    const auto old = *book->select("EURUSD", 0).quote;
+    now = 10; binding.reset();
+    now = 20; binding = make_binding(provider, primary); ready(); provider->emit(20, 103);
+    const auto historical = book->select("EURUSD", 0);
+    ASSERT_TRUE(historical.quote); EXPECT_EQ(historical.quote->source_generation, old.source_generation);
+    EXPECT_EQ(historical.quote->source_key, primary.source_key());
+    EXPECT_EQ(book->select("EURUSD", 15).quote->source_key, backup.source_key());
+    EXPECT_EQ(book->select("EURUSD", 20).quote->source_generation, binding->generation());
+}
+TEST_F(MarketFeed, LegacyOpeningSelectionRetainsItsHistoricalGenerationAfterTimedRebind) {
+    bind(SimulatorPriceSide::REFERENCE, 100); ready(); provider->emit(0, 100);
+    const auto old = binding->generation();
+    now = 10; binding.reset(); now = 20; bind(SimulatorPriceSide::REFERENCE, 100); ready(); provider->emit(20, 103);
+    const auto historical = book->select("EURUSD", 0);
+    ASSERT_TRUE(historical.quote); EXPECT_EQ(historical.quote->source_generation, old);
+    EXPECT_FALSE(book->select("EURUSD", 15).quote);
+    EXPECT_EQ(book->select("EURUSD", 20).quote->source_generation, binding->generation());
+}
+TEST_F(MarketFeed, TimedShutdownFencesGenerationBeforeReentrantClockAndRetainedCallbacks) {
+    bool shutting_down = false;
+    int calls = 0;
+    std::uint64_t generation = 0;
+    binding = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
+        SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD", SimulatorPriceSide::REFERENCE, 2, 100},
+        [&] {
+            ++calls;
+            if (shutting_down) {
+                EXPECT_FALSE(book->status(generation, true, now));
+                if (binding) binding->shutdown();
+            }
+            return now;
+        });
+    generation = binding->generation(); ready(); provider->emit(0, 100);
+    now = 10; shutting_down = true; binding->shutdown();
+    const auto after_shutdown = calls;
+    binding->shutdown(); binding.reset();
+    provider->status(md::MarketDataStreamStatus::READY); provider->emit(10, 200);
+    EXPECT_EQ(calls, after_shutdown);
+    EXPECT_TRUE(book->select("EURUSD", 0).quote);
+    EXPECT_FALSE(book->select("EURUSD", 10).quote);
+}
+TEST_F(MarketFeed, InvalidTeardownClockFailsClosedWithoutAdmittingOldGeneration) {
+    for (bool throws : {false, true}) {
+        book = std::make_shared<SimulatorQuoteBook>();
+        bool teardown = false;
+        binding = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
+            SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD", SimulatorPriceSide::REFERENCE, 2, 100},
+            [&]() -> std::int64_t {
+                if (teardown && throws) throw std::runtime_error("test clock failure");
+                return teardown ? -1 : 0;
+            });
+        ready(); provider->emit(0, 100);
+        const auto old = binding->generation();
+        teardown = true; binding->shutdown(); binding.reset();
+        EXPECT_EQ(book->select("EURUSD", 0).availability, SimulatorQuoteAvailability::BLOCKED);
+        EXPECT_FALSE(book->status(old, true, 0));
+    }
+}
 TEST_F(MultiFeed, ExplicitPriorityWinsIndependentlyOfBindingOrderAndPrice) {
     plan(); quotes();
     const auto selected = book->select("EURUSD", 0).quote;

@@ -21,6 +21,7 @@ struct SimulatorMarketDataConfig {
 /// \brief Single-owner scoped binding, not a new provider or subscription framework.
 /// Host owns Router and keeps providers alive through pending subscribe/unsubscribe
 /// and Router shutdown. Callbacks must dispatch to this same owner thread.
+/// The owner clock must remain valid through shutdown, including binding destruction.
 class SimulatorMarketDataBinding {
 public:
     using clock_t = std::function<std::int64_t()>;
@@ -34,11 +35,13 @@ public:
             config.price_side < SimulatorPriceSide::BID || config.price_side > SimulatorPriceSide::REFERENCE ||
             router.registered_provider_id(m_provider->provider_id()) != config.provider_key)
             throw std::invalid_argument("simulator market-data binding");
+        const auto bound_at = clock();
+        if (bound_at < 0) throw std::invalid_argument("simulator binding clock");
         if (config.source_priority) {
             m_generation = m_book->bind(config.simulator_symbol, config.max_quote_age_ms,
                 {config.provider_key.value(), config.provider_symbol, config.price_side,
-                 config.price_decimals, *config.source_priority, config.compatibility_profile}, m_provider->provider_id());
-        } else m_generation = m_book->bind(config.simulator_symbol, config.max_quote_age_ms);
+                 config.price_decimals, *config.source_priority, config.compatibility_profile}, m_provider->provider_id(), bound_at);
+        } else m_generation = m_book->bind(config.simulator_symbol, config.max_quote_age_ms, bound_at);
         if (!m_generation) throw std::invalid_argument("simulator source already bound or capacity exhausted");
         try {
             m_subscriber = std::make_shared<Subscriber>(m_book, config, std::move(clock),
@@ -59,10 +62,19 @@ public:
     SimulatorMarketDataBinding& operator=(const SimulatorMarketDataBinding&) = delete;
     ~SimulatorMarketDataBinding() { shutdown(); }
     void shutdown() noexcept {
-        if (m_subscriber) m_subscriber->enabled.store(false);
-        m_book->unbind(m_generation);
-        m_route.reset();
-        m_subscriber.reset();
+        auto subscriber = std::move(m_subscriber);
+        if (!subscriber) return;
+        subscriber->enabled.store(false);
+        auto route = std::move(m_route);
+        const auto book = m_book;
+        [[maybe_unused]] const auto provider = m_provider;
+        const auto generation = m_generation;
+        book->fence_generation(generation); // Fence ingress before invoking host code.
+        if (subscriber->owner == std::this_thread::get_id()) {
+            try { book->unbind(generation, subscriber->clock()); }
+            catch (...) { book->block(); }
+        } else book->block();
+        route.reset();
     }
     std::uint64_t generation() const noexcept { return m_generation; }
     market_data::MarketDataSubscriptionHandle subscription() const { return m_route.provider_subscription(); }

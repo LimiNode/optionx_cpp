@@ -165,8 +165,28 @@ requires a fresh observation for the new READY epoch.
 Callbacks from a prior identity, subscription generation or READY epoch, after
 binding teardown, after the decision deadline, or conflicting with a finalized
 result are rejected without changing the trade. Router remains the owner of
-provider callback lifetime; binding teardown invalidates before releasing its
-route and never reads a destroyed clock or provider from a retained callback.
+provider callback lifetime; binding teardown fences the generation before
+reading the owner clock or releasing its route and never reads a destroyed
+clock or provider from a retained callback. Each binding records its owner
+clock time at bind and unbind. An as-of selection may use a generation only
+when it was bound at or before the receive cutoff and was still bound at that
+cutoff; a generation removed at the exact cutoff is unavailable. This keeps
+the equal-timestamp rule explicit: observations delivered before an owner
+advance are eligible, while a teardown performed first at the same owner time
+is not retroactively visible. After finalization, later same-time teardown
+cannot repaint the existing result. The clock callable must remain valid
+through binding shutdown/destruction. A throwing or regressing teardown clock
+blocks the book, never grants a historical quote or restores ingress.
+
+Direct replay callers can use timed `bind`/`unbind` overloads. Untimed overloads
+use the last observed owner-time watermark; they cannot infer a later wall
+clock. Binding lifetimes consume two timestamps per bounded generation, not a
+second unbounded event registry. Reverse generation lookup excludes bindings
+created after the requested cutoff, for both legacy and planned sources.
+Thus a coarse core advance after a late detach/rebind processes an earlier
+deadline using the same evidence as a stepwise advance. A detach at/before the
+deadline still leaves strict sticky exposure unresolved, even if a replacement
+generation supplies a price.
 
 ## Sticky Source And Settlement
 
