@@ -450,6 +450,152 @@ TEST(TradingSystemBatch7EA, GroupCompletionPayloadMustMatchCanonicalJournalAndRo
     EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
     EXPECT_EQ(s.notification(group.notification_id).kind, Kind::STORAGE_ERROR);
 }
+ts::DurableNotification complete_group(ts::TradingSystemStorage& s) {
+    seed(s, 0, true); enable(s);
+    auto t = transition();
+    ts::ExecutionGroupAggregator aggregate(41, {80, 1}, {700}, CurrencyType::USD);
+    EXPECT_EQ(aggregate.apply(t.settlement.settlement), ts::ProgressionResult::APPLIED);
+    ts::SeriesCheckpoint checkpoint;
+    checkpoint.series = {12, 7, 1, 1}; checkpoint.status = ts::SeriesStatus::ACTIVE;
+    checkpoint.receipts = {t.settlement.settlement}; checkpoint.used_intents = {41};
+    checkpoint.used_intent_keys = {"intent-41"}; checkpoint.current_outcome = aggregate.outcome();
+    t.series = checkpoint;
+    auto r = *s.reservation(500).value;
+    r.state = ts::RiskReservationState::SETTLED; r.state_revision = 1; t.reservation = r;
+    t.money_management = ts::MoneyManagementStateRecord{"mm.alpha", "test-state", 1, 1, 900, {{"step", 1}}};
+    { auto u = s.begin(); const auto result = u.apply_settlement_atomic(t);
+      EXPECT_TRUE(result.succeeded()) << result.message; EXPECT_TRUE(u.commit().succeeded()); }
+    return s.pending_notifications("history.v1").values.at(1);
+}
+void reject_group_mutation(ts::TradingSystemStorage& s, const ts::DurableNotification& group,
+                           const std::function<void(nlohmann::json&)>& mutate) {
+    auto document = group.document; mutate(document); refresh_payload(document);
+    const auto altered = n::parse(document.dump());
+    corrupt(s, "ts_outbox", group.notification_id, altered.bytes);
+    EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
+    EXPECT_EQ(s.notification(group.notification_id).kind, Kind::STORAGE_ERROR);
+    auto u = s.begin();
+    EXPECT_EQ(u.acknowledge_notification(receipt(altered)).kind, Kind::STORAGE_ERROR);
+    EXPECT_FALSE(u.commit().succeeded());
+}
+TEST(TradingSystemBatch7EA, GroupRejectsAnEarlierMoneyManagementRevision) {
+    Database db; ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+    reject_group_mutation(s, group, [](nlohmann::json& d) { d["payload"]["mm_revision"] = 0; });
+}
+TEST(TradingSystemBatch7EA, GroupRejectsAnotherMoneyManagementInstance) {
+    Database db; ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+    { auto u = s.begin(); EXPECT_TRUE(u.put_money_management(
+        {"mm.foreign", "test-state", 1, 0, 0, {{"step", 0}}}, 0).succeeded());
+      EXPECT_TRUE(u.put_money_management(
+        {"mm.foreign", "test-state", 1, 1, 900, {{"step", 1}}}, 0).succeeded());
+      EXPECT_TRUE(u.commit().succeeded()); }
+    reject_group_mutation(s, group, [](nlohmann::json& d) { d["payload"]["mm_instance_id"] = "mm.foreign"; });
+}
+TEST(TradingSystemBatch7EA, GroupRejectsAnotherSeries) {
+    Database db; ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+    auto foreign = *s.series(12).value; foreign.series.series_id = 13;
+    { auto u = s.begin(); auto initial = foreign; initial.series.state_revision = 0;
+      EXPECT_TRUE(u.put_series(initial, 0).succeeded());
+      EXPECT_TRUE(u.put_series(foreign, 0).succeeded()); EXPECT_TRUE(u.commit().succeeded()); }
+    reject_group_mutation(s, group, [](nlohmann::json& d) { d["payload"]["series_id"] = 13; });
+}
+TEST(TradingSystemBatch7EA, OldGroupBindingSurvivesProjectionAdvancesAndRestart) {
+    Database db; std::string id, bytes;
+    {
+        ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+        id = group.notification_id; bytes = group.bytes;
+        for (std::uint64_t revision = 1; revision < 32; ++revision) {
+            auto series = *s.series(12).value; ++series.series.state_revision;
+            auto mm = *s.money_management("mm.alpha").value; ++mm.state_revision;
+            mm.payload = {{"step", revision}};
+            auto u = s.begin();
+            ASSERT_TRUE(u.put_series(series, revision).succeeded());
+            ASSERT_TRUE(u.put_money_management(mm, revision).succeeded());
+            ASSERT_TRUE(u.commit().succeeded());
+        }
+    }
+    ts::TradingSystemStorage s(db.config());
+    const auto restored = s.notification(id); ASSERT_TRUE(restored.found()) << restored.message;
+    EXPECT_EQ(restored.value->bytes, bytes);
+    EXPECT_EQ(s.pending_notifications("history.v1").values.at(1).bytes, bytes);
+    auto u = s.begin(); EXPECT_TRUE(u.acknowledge_notification(receipt(*restored.value)).succeeded());
+    EXPECT_TRUE(u.commit().succeeded());
+}
+TEST(TradingSystemBatch7EA, MissingOrUnsupportedHistoricalAnchorCannotBeInventedFromCurrentState) {
+    Database db; ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+    const auto key = "completion:" + group.document.at("canonical_event_id").dump();
+    mdbxc::KeyValueTable<std::string, std::string> metadata(s.connection(), "ts_outbox_meta");
+    { auto txn = s.connection()->transaction(mdbxc::TransactionMode::WRITABLE);
+      metadata.erase(key, txn); txn.commit(); }
+    EXPECT_EQ(s.notification(group.notification_id).kind, Kind::STORAGE_ERROR);
+    EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
+    { auto u = s.begin(); EXPECT_EQ(u.acknowledge_notification(receipt(group)).kind, Kind::STORAGE_ERROR);
+      EXPECT_FALSE(u.commit().succeeded()); }
+    corrupt(s, "ts_outbox_meta", key, R"({"version":2})");
+    EXPECT_EQ(s.notification(group.notification_id).kind, Kind::UNSUPPORTED_SCHEMA);
+}
+TEST(TradingSystemBatch7EA, GroupRejectsWrongTerminalEvidenceIndex) {
+    Database db; ts::TradingSystemStorage s(db.config()); const auto group = complete_group(s);
+    reject_group_mutation(s, group, [](nlohmann::json& d) { d["payload"]["terminal_evidence_index"] = "81"; });
+}
+TEST(TradingSystemBatch7EA, MultiMemberCompletionRequiresEveryTerminalIndexEntry) {
+    Database db; ts::TradingSystemStorage s(db.config());
+    auto first = transition(); auto second = transition();
+    second.settlement.settlement.settlement_id = 901; second.settlement.settlement.trade_id = 701;
+    second.journal.event_id = 1002; second.journal.idempotency_key = "settlement-901";
+    second.journal.payload = ts::detail::settlement_to_json(second.settlement.settlement);
+    second.physical_trade->trade_id = 701; second.physical_trade->account_id = 12;
+    second.physical_trade->risk_scope_id = 1001; second.physical_trade->broker_trade_id = "broker-701";
+    ts::ExecutionRosterRecord roster; roster.group_id = 80; roster.intent_id = 41; roster.expected_members = 2;
+    auto u = s.begin();
+    for (std::uint64_t i = 0; i < 2; ++i) {
+        ts::ReservationRecord r;
+        r.reservation_id = 500 + i; r.risk_scope_id = 1000 + i; r.execution_group = {80, 2};
+        r.cardinality = ts::ExecutionCardinality::SPLIT_GROUP; r.stake = money(50); r.potential_risk = money(50);
+        r.intent_id = 41; r.idempotency_key = "risk-" + std::to_string(i);
+        ASSERT_TRUE(u.put_reservation(r, 0).succeeded());
+        auto p = i == 0 ? *first.physical_trade : *second.physical_trade;
+        p.lifecycle_state = "ADMITTED"; p.state_revision = 0; p.broker_trade_id.clear();
+        ASSERT_TRUE(u.put_physical_trade(p, 0).succeeded());
+        roster.members.push_back({p.trade_id, p.account_id, p.risk_scope_id, money(50)});
+        roster.reservation_bindings.push_back({p.trade_id, r.reservation_id, r.risk_scope_id,
+            r.stake, r.potential_risk, r.idempotency_key});
+    }
+    ASSERT_TRUE(u.put_roster(roster).succeeded());
+    ts::SeriesCheckpoint checkpoint;
+    checkpoint.series = {12, 7, 0, 0}; checkpoint.status = ts::SeriesStatus::WAITING_OUTCOME;
+    checkpoint.current_intent_id = 41; checkpoint.current_group_id = 80;
+    checkpoint.used_intents = {41}; checkpoint.used_intent_keys = {"intent-41"};
+    ASSERT_TRUE(u.put_series(checkpoint, 0).succeeded());
+    ASSERT_TRUE(u.put_money_management({"mm.alpha", "test-state", 1, 0, 0, {{"step", 0}}}, 0).succeeded());
+    ASSERT_TRUE(u.commit().succeeded()); enable(s);
+    { auto unit = s.begin(); ASSERT_TRUE(unit.record_physical_settlement(first).succeeded());
+      ASSERT_TRUE(unit.record_physical_settlement(second).succeeded()); ASSERT_TRUE(unit.commit().succeeded()); }
+    ts::ExecutionGroupAggregator aggregate(41, {80, 2}, {700, 701}, CurrencyType::USD);
+    ASSERT_EQ(aggregate.apply(first.settlement.settlement), ts::ProgressionResult::APPLIED);
+    ASSERT_EQ(aggregate.apply(second.settlement.settlement), ts::ProgressionResult::APPLIED);
+    checkpoint.series = {12, 7, 1, 1}; checkpoint.status = ts::SeriesStatus::ACTIVE;
+    checkpoint.current_group_id = 0; checkpoint.current_intent_id = 0;
+    checkpoint.receipts = {first.settlement.settlement, second.settlement.settlement};
+    checkpoint.current_outcome = aggregate.outcome(); second.series = checkpoint;
+    auto r = *s.reservation(501).value; r.state = ts::RiskReservationState::SETTLED; r.state_revision = 1;
+    second.reservation = r;
+    r = *s.reservation(500).value; r.state = ts::RiskReservationState::SETTLED; r.state_revision = 1;
+    second.group_reservation_bindings.push_back({700, r, 0});
+    second.money_management = ts::MoneyManagementStateRecord{"mm.alpha", "test-state", 1, 1, 901, {{"step", 1}}};
+    { auto unit = s.begin(); const auto result = unit.apply_group_completion_atomic(second);
+      ASSERT_TRUE(result.succeeded()) << result.message; ASSERT_TRUE(unit.commit().succeeded()); }
+    auto page = s.pending_notifications("history.v1"); ASSERT_TRUE(page.succeeded()) << page.message;
+    ASSERT_EQ(page.values.size(), 3U); const auto group = page.values.back();
+    EXPECT_EQ(group.document.at("payload").at("outcome").at("completed_members"), 2);
+    mdbxc::KeyValueTable<std::string, std::string> index(s.connection(), "ts_group_settlement_index");
+    { auto txn = s.connection()->transaction(mdbxc::TransactionMode::WRITABLE);
+      index.erase("80:901", txn); txn.commit(); }
+    EXPECT_EQ(s.pending_notifications("history.v1").kind, Kind::STORAGE_ERROR);
+    EXPECT_EQ(s.notification(group.notification_id).kind, Kind::STORAGE_ERROR);
+    { auto unit = s.begin(); EXPECT_EQ(unit.acknowledge_notification(receipt(group)).kind, Kind::STORAGE_ERROR);
+      EXPECT_FALSE(unit.commit().succeeded()); }
+}
 } // namespace
 
 int main(int argc, char** argv) { ::testing::InitGoogleTest(&argc, argv); return RUN_ALL_TESTS(); }

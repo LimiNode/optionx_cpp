@@ -31,7 +31,7 @@ and `optionx.ts.notification/v1` codec. Unknown versions fail closed.
 
 | Table | Key / value | Writer |
 | --- | --- | --- |
-| `ts_outbox_meta` | `config`: version/source/consumers; `sequence`: unsigned counter | Registration / transition UOW |
+| `ts_outbox_meta` | `config`: version/source/consumers; `sequence`: unsigned counter; `completion:<event_id>`: immutable v1 group binding anchor | Registration / transition UOW |
 | `ts_outbox` | Compact lookup digest of notification ID / immutable envelope with full ID | Transition UOW |
 | `ts_outbox_pending` | Compact consumer digest + `/` + 20-digit sequence / full notification ID | Transition / ACK UOW |
 | `ts_outbox_acks` | Compact notification digest / full envelope and target commit receipt | ACK UOW |
@@ -47,6 +47,24 @@ payload is copied. This is not a self-contained backup/export format. Later
 valuation facts remain canonical and are referenced by logical completion;
 they do not add another v1 notification type. Arbitrary journal labels publish
 nothing; duplicate transitions never publish again, including after ACK.
+
+Each newly published group completion has one compact immutable anchor shared
+by all consumers in `ts_outbox_meta`, committed in the canonical completion
+UOW. It binds the canonical journal identity and exact group payload, including
+series ID/revision, MM instance/revision, roster digest and terminal index.
+Reads and ACK compare the envelope against this historical anchor, then check
+the referenced canonical facts and terminal evidence for every roster member.
+The current series/MM revisions may be greater than their anchored revisions;
+progressing later groups does not invalidate an old delivery. Mere existence of
+another projection at a high enough revision is never proof of ownership.
+
+No old canonical record, journal payload or envelope is rewritten. Legacy
+environments without outbox remain unchanged, with no backfill. Pre-corrective
+Draft group envelopes lacking an anchor fail closed (STORAGE_ERROR); they cannot
+be certified from current projections or silently regenerated. Any migration of
+such experimental data requires an explicit historical-evidence protocol.
+Unknown anchor versions are UNSUPPORTED_SCHEMA. No new table or public method
+is introduced by this extension.
 
 Canonical encoding is compact default nlohmann JSON with lexicographic UTF-8
 object keys, no whitespace, strict UTF-8 and integer/string numeric facts, no
@@ -130,7 +148,9 @@ certification. No real/demo broker or credentials are involved.
 Growth is linear in events times consumers: at most eight immutable envelopes,
 pending entries and later ACKs per eligible fact. ACK keeps a full envelope
 copy, roughly doubling delivered payload storage. Retention/compaction is not
-implemented. Append costs O(consumers * envelope bytes), not O(series history).
+implemented. One bounded group-payload anchor per completion is shared by all
+consumers; it contains neither the series receipt list nor arbitrary MM state.
+Append costs O(consumers * envelope bytes), not O(series history).
 Paging takes O(log pending + page) cursor work and O(page bytes) memory, not a
 bound on complete runtime startup.
 

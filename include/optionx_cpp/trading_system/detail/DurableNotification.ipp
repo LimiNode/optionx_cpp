@@ -38,9 +38,17 @@ inline JournalEvent canonical_reference(const DurableNotification& value, const 
         throw std::invalid_argument("notification canonical journal reference conflicts");
     return event;
 }
+inline std::string completion_anchor_key(const JournalEvent& event) {
+    return "completion:" + std::to_string(event.event_id);
+}
+inline nlohmann::json completion_anchor(const JournalEvent& event, const nlohmann::json& payload) {
+    return {{"version", 1}, {"event_id", event.event_id}, {"event_key", event.idempotency_key},
+            {"aggregate_id", event.aggregate_id}, {"revision", event.state_revision}, {"payload", payload}};
+}
 inline void canonical_payload_reference(const TradingSystemStorage& storage,
                                         const DurableNotification& value,
                                         const JournalEvent& event,
+                                        const std::optional<std::string>& anchor,
                                         const mdbxc::Transaction* transaction = nullptr) {
     const auto& document = value.document;
     const auto& payload = document.at("payload");
@@ -72,6 +80,12 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
     if (payload_type != "EXECUTION_GROUP_COMPLETED")
         throw std::invalid_argument("unsupported notification payload type");
 
+    if (!anchor) throw std::invalid_argument("group completion binding anchor is missing");
+    const auto binding = nlohmann::json::parse(*anchor);
+    if (binding.at("version") != 1) throw UnsupportedSchema{};
+    if (binding != completion_anchor(event, payload))
+        throw std::invalid_argument("group notification historical binding conflict");
+
     const auto group_id = payload.at("group_id").get<ExecutionGroupId>();
     if (event.aggregate_id != "group:" + std::to_string(group_id) ||
         payload.at("intent_id").get<IntentId>() == 0 ||
@@ -93,6 +107,7 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
     if (!records.succeeded() || records.values.empty())
         throw std::invalid_argument("group notification has no canonical settlements");
     std::set<std::uint64_t> roster_trades;
+    std::map<std::uint64_t, TradeSettlement> terminal_trades;
     for (const auto& member : roster.value->members) roster_trades.insert(member.trade_id);
     for (const auto& record : records.values) {
         if (record.settlement.intent_id != roster.value->intent_id ||
@@ -100,7 +115,14 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
             !roster_trades.count(record.settlement.trade_id)) {
             throw std::invalid_argument("group notification settlement binding conflict");
         }
+        if (record.settlement.terminal()) {
+            const auto inserted = terminal_trades.emplace(record.settlement.trade_id, record.settlement);
+            if (!inserted.second && !same_terminal_evidence(inserted.first->second, record.settlement))
+                throw std::invalid_argument("group notification has conflicting terminal evidence");
+        }
     }
+    if (terminal_trades.size() != roster_trades.size())
+        throw std::invalid_argument("group notification terminal evidence index is incomplete");
     const auto series_id = payload.at("series_id").get<SeriesId>();
     const auto series = transaction
         ? storage.series(series_id, *transaction) : storage.series(series_id);
@@ -182,6 +204,12 @@ inline StorageResult TradingSystemStorage::UnitOfWork::append_notification(
             return fail({StorageResultKind::INVALID_ARGUMENT, "invalid canonical notification payload"});
         auto sequence = n::sequence(m_storage.m_outbox_meta.find("sequence", m_transaction));
         const auto payload_bytes = payload.dump();
+        if (type == "EXECUTION_GROUP_COMPLETED") {
+            // One historical binding shared by all consumers, not current projection state.
+            const auto binding = put_immutable(m_storage.m_outbox_meta,
+                n::completion_anchor_key(event), n::completion_anchor(event, payload).dump());
+            if (!binding.succeeded()) return binding;
+        }
         for (const auto& entry : config.at("consumers")) {
             if (sequence == std::numeric_limits<std::uint64_t>::max())
                 return fail({StorageResultKind::INVALID_STATE, "outbox sequence exhausted"});
@@ -227,7 +255,8 @@ inline StorageReadResult<DurableNotification> TradingSystemStorage::notification
             return {StorageResultKind::CONFLICT, {}, "notification source binding conflicts"};
         const auto event = detail::notifications::canonical_reference(value, m_journal.find(
             value.document.at("canonical_event_key").get<std::string>()));
-        detail::notifications::canonical_payload_reference(*this, value, event);
+        detail::notifications::canonical_payload_reference(*this, value, event,
+            m_outbox_meta.find(detail::notifications::completion_anchor_key(event)));
         return {StorageResultKind::APPLIED, std::move(value), {}};
     } catch (const detail::notifications::UnsupportedSchema& error) {
         return {StorageResultKind::UNSUPPORTED_SCHEMA, {}, error.what()};
@@ -280,7 +309,8 @@ inline StorageCollectionResult<DurableNotification> TradingSystemStorage::pendin
         for (const auto& value : result.values) {
             const auto event = n::canonical_reference(value, m_journal.find(
                 value.document.at("canonical_event_key").get<std::string>()));
-            n::canonical_payload_reference(*this, value, event);
+            n::canonical_payload_reference(*this, value, event,
+                m_outbox_meta.find(n::completion_anchor_key(event)));
         }
         return result;
     } catch (const n::UnsupportedSchema& error) {
@@ -308,7 +338,8 @@ inline StorageResult TradingSystemStorage::UnitOfWork::acknowledge_notification(
         const auto value = n::parse(*bytes);
         const auto event = n::canonical_reference(value, m_storage.m_journal.find(
             value.document.at("canonical_event_key").get<std::string>(), m_transaction));
-        n::canonical_payload_reference(m_storage, value, event, &m_transaction);
+        n::canonical_payload_reference(m_storage, value, event,
+            m_storage.m_outbox_meta.find(n::completion_anchor_key(event), m_transaction), &m_transaction);
         if (value.notification_id != receipt.notification_id || value.consumer_id != receipt.consumer_id ||
             value.source_namespace != receipt.source_namespace || *bytes != receipt.envelope_bytes)
             return fail({StorageResultKind::CONFLICT, "receipt envelope conflicts with canonical notification"});
