@@ -28,6 +28,10 @@
 
 namespace optionx::trading_system {
 
+namespace detail { class RecoveryDiscoveryIndex; }
+struct RecoveryDiscoveryQuery;
+struct RecoveryDiscoveryPage;
+
 inline constexpr std::uint32_t trading_storage_schema_version = 1;
 /// \brief Reserved high-bit namespace for externally assigned settlement IDs.
 inline constexpr std::uint64_t external_settlement_namespace_bit =
@@ -994,8 +998,10 @@ public:
           m_series(m_connection, "ts_series"), m_mm_state(m_connection, "ts_mm_state"),
           m_sequences(m_connection, "ts_sequences"),
           m_outbox(m_connection, "ts_outbox"), m_outbox_pending(m_connection, "ts_outbox_pending"),
-          m_outbox_acks(m_connection, "ts_outbox_acks"), m_outbox_meta(m_connection, "ts_outbox_meta") {
+          m_outbox_acks(m_connection, "ts_outbox_acks"), m_outbox_meta(m_connection, "ts_outbox_meta"),
+          m_recovery_index(m_connection, "ts_recovery_index") {
         audit_admission_scope_index();
+        audit_recovery_index();
     }
 
     ~TradingSystemStorage() {
@@ -1277,6 +1283,11 @@ public:
     /// \brief Full startup/maintenance comparison against canonical facts.
     StorageResult audit_admission_scope_index();
 
+    /// \brief Explicit full comparison; this shadow index never authorizes execution.
+    StorageResult audit_recovery_index();
+    /// \brief Reads a bounded account/scope page from an audited shadow generation.
+    RecoveryDiscoveryPage recovery_discovery(const RecoveryDiscoveryQuery& query) const;
+
     bool admission_scope_index_verified() const {
         std::lock_guard<std::mutex> lock(m_write_mutex);
         return m_admission_scope_index_verified;
@@ -1284,6 +1295,7 @@ public:
 
 private:
     friend class UnitOfWork;
+    friend class detail::RecoveryDiscoveryIndex;
     mdbxc::Config m_config;
     std::shared_ptr<mdbxc::Connection> m_connection;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_journal;
@@ -1305,11 +1317,13 @@ private:
     mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_pending;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_acks;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_meta;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_recovery_index;
+    std::uint64_t m_verified_recovery_generation = 0;
     mutable std::mutex m_write_mutex;
     bool m_admission_scope_index_verified = true;
 
     static mdbxc::Config normalize_config(mdbxc::Config config) {
-        if (config.max_dbs < 24) config.max_dbs = 24;
+        if (config.max_dbs < 32) config.max_dbs = 32;
         return config;
     }
 
@@ -1441,6 +1455,9 @@ public:
     /// \brief Caller supplies the receipt only after target commit; never broker execution.
     StorageResult acknowledge_notification(const ProjectionReceipt& receipt);
 
+    /// \brief Rebuilds and stages a complete shadow generation; caller must commit.
+    StorageResult rebuild_recovery_index(std::uint64_t expected_generation = 0);
+
     StorageResult append_journal(const JournalEvent& event) {
         if (event.event_type == "GROUP_COMPLETION") {
             return fail({StorageResultKind::INVALID_STATE,
@@ -1501,7 +1518,7 @@ private:
                 const auto indexed = sync_operation_scope_index(event);
                 if (indexed.kind != StorageResultKind::APPLIED) return indexed;
             }
-            return {StorageResultKind::APPLIED, {}};
+            return sync_recovery_journal(event);
         } catch (const std::exception& error) {
             return fail({StorageResultKind::STORAGE_ERROR, error.what()});
         }
@@ -2092,9 +2109,12 @@ public:
                 // A fresh external-first store still needs its independent local sequence.
                 m_storage.m_sequences.insert_or_assign("settlement", "1", m_transaction);
             }
-            return put_immutable(
+            const auto written = put_immutable(
                 m_storage.m_settlements, std::to_string(settlement_id),
                 detail::settlement_record_to_json(value).dump());
+            if (!written.succeeded()) return written;
+            const auto indexed = sync_recovery_settlement(value);
+            return indexed.succeeded() ? written : indexed;
         } catch (const std::exception& error) {
             return fail({StorageResultKind::STORAGE_ERROR, error.what()});
         }
@@ -2443,8 +2463,10 @@ public:
 
             const auto journal_result = append_journal(transition.journal);
             if (journal_result.kind != StorageResultKind::APPLIED) return journal_result;
-            return put_immutable(m_storage.m_valuation_resolutions,
+            const auto written = put_immutable(m_storage.m_valuation_resolutions,
                                  std::to_string(resolution.settlement_id), encoded_resolution);
+            if (!written.succeeded()) return written;
+            return sync_recovery_valuation(resolution.settlement_id);
         } catch (const std::exception& error) {
             return fail({StorageResultKind::STORAGE_ERROR, error.what()});
         }
@@ -2512,7 +2534,11 @@ public:
                 rollback();
                 return bindings;
             }
+            const auto sealed = seal_recovery_manifest();
+            if (!sealed.succeeded()) { rollback(); return sealed; }
             m_transaction.commit();
+            if (m_published_recovery_generation != 0)
+                m_storage.m_verified_recovery_generation = m_published_recovery_generation;
             if (m_rebuilt_admission_scope_index) {
                 m_storage.m_admission_scope_index_verified = true;
             }
@@ -3533,6 +3559,13 @@ private:
     }
 
     TradingSystemStorage& m_storage;
+    friend class detail::RecoveryDiscoveryIndex;
+    StorageResult sync_recovery_journal(const JournalEvent& event);
+    StorageResult sync_recovery_settlement(const SettlementRecord& settlement);
+    StorageResult sync_recovery_valuation(SettlementId id);
+    StorageResult seal_recovery_manifest();
+    std::uint64_t m_published_recovery_generation = 0;
+    bool m_recovery_index_checked = false;
     StorageResult append_notification(const JournalEvent& event, const std::string& type,
                                      const nlohmann::json& payload);
     std::unique_lock<std::mutex> m_write_lock;

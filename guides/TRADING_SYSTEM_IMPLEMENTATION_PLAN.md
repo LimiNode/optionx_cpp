@@ -20,8 +20,11 @@ Batch 7A merged through PR #193 as `e81a43db85a31d6828fac72422e0fc5d384e718a`.
 known-ID queries. [7D-B](trading-system-batch7d-b.md) integrates the offline
 platform owner and existing logical completion; it is not a live runtime.
 The approved architecture gate is [7E-0](trading-system-batch7e.md): durable
-delivery contracts precede the separate [outbox (7E-A)](trading-system-batch7e-a.md) and recovery-index (7E-B)
-code PRs. Neither is authorized for automatic merge or production execution.
+delivery contracts precede the separate [outbox (7E-A)](trading-system-batch7e-a.md)
+and [recovery-index (7E-B)](trading-system-batch7e-b.md) code PRs.
+7E-A merged in #206 as `7eecf84a36a23dbbd05389aa2a429af11c6f93b8`;
+post-merge Windows/Ubuntu CI passed. 7E-B remains Draft shadow discovery,
+not an end-to-end bounded startup or production execution authorization.
 Every later stage must
 preserve the existing broker, Router, task and storage contracts; no live
 trading follows automatically from these milestones.
