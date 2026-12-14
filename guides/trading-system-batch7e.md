@@ -1,7 +1,9 @@
 # Trading System 7E-0: Durable Delivery And Bounded Recovery
 
 Status: approved 7E-0 design, not a production runtime. The separate
-[7E-A implementation slice](trading-system-batch7e-a.md) is Draft for review.
+[7E-A implementation slice](trading-system-batch7e-a.md) merged in PR #206
+as `7eecf84a` with passing post-merge Windows/Ubuntu CI. The separate
+[7E-B shadow discovery](trading-system-batch7e-b.md) is Draft for review.
 7E-A (outbox) and 7E-B (recovery indexes) require separate code PRs. No new
 message bus, DB engine, execution manager or scheduler is proposed.
 
@@ -294,7 +296,7 @@ With H historical facts and U outstanding items, target operation-discovery
 state) memory. Scope isolation belongs in keys, not post-load filters. This is
 not yet an end-to-end startup bound: loading/validating C checkpoint bytes and
 retained historical reservation/series keys adds history-dependent cost.
-Full audits remain explicit maintenance. Define a trusted generation/checkpoint
+Full audits remain enabled at startup as well as explicit maintenance. Define a trusted generation/checkpoint
 rule: an isolated latest-head record does not prove a historical revision chain.
 
 An end-to-end bounded-startup claim additionally requires a reviewed versioned

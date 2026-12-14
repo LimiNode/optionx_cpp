@@ -1,6 +1,7 @@
 # Trading System 7E-A: Transactional History Outbox
 
-Status: offline implementation slice, Draft for review. Public include:
+Status: offline implementation slice merged in PR #206 as `7eecf84a`;
+exact-merge Windows/Ubuntu smoke passed. Public include:
 `<optionx_cpp/trading_system.hpp>`. The approved
 [7E-0 contract](trading-system-batch7e.md) remains the design baseline. This is
 not a production facade, broker-command queue, TradeRecordDB mirror or 7E-B.

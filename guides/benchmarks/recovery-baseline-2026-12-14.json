@@ -1,0 +1,847 @@
+{
+  "compiler": "MinGW GCC 15.2.0",
+  "canonical_base": "7eecf84a36a23dbbd05389aa2a429af11c6f93b8",
+  "configuration": "Release",
+  "workloads": [
+    {
+      "inventory": {
+        "ts_journal": {
+          "rows": 6002,
+          "value_bytes": 2473695
+        },
+        "ts_mm_state": {
+          "rows": 1000,
+          "value_bytes": 157786
+        },
+        "ts_reservations": {
+          "rows": 1000,
+          "value_bytes": 368572
+        },
+        "ts_series": {
+          "rows": 1000,
+          "value_bytes": 766426
+        },
+        "ts_settlements": {
+          "rows": 1001,
+          "value_bytes": 278856
+        }
+      },
+      "samples": [
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 5748.5239,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 12476416,
+              "working_set_bytes": 10952704
+            },
+            "mode": "prepare"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 19.8602,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 8069120,
+              "working_set_bytes": 8069120
+            },
+            "mode": "startup"
+          },
+          "mode": "prepare"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 198.782,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22659072,
+              "working_set_bytes": 15986688
+            },
+            "mode": "audit"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 235.4809,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22159360,
+              "working_set_bytes": 15736832
+            },
+            "mode": "startup"
+          },
+          "mode": "audit"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 104.1363,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 25235456,
+              "working_set_bytes": 16015360
+            },
+            "mode": "recover",
+            "operations": 1002
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 241.4882,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22151168,
+              "working_set_bytes": 15728640
+            },
+            "mode": "startup"
+          },
+          "mode": "recover"
+        },
+        {
+          "sample": {
+            "blocked_scopes": 2,
+            "completed": 1000,
+            "completion_operation_comparisons": 1002000,
+            "elapsed_ms": 274.8961,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 25202688,
+              "working_set_bytes": 16052224
+            },
+            "mode": "readiness"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 240.8435,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22159360,
+              "working_set_bytes": 15728640
+            },
+            "mode": "startup"
+          },
+          "mode": "readiness"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 18.7917,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 15872000
+            },
+            "mode": "risk",
+            "reservations": 1000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 225.8553,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 15724544
+            },
+            "mode": "startup"
+          },
+          "mode": "risk"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 13.1204,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 15990784
+            },
+            "mm_revision": 1,
+            "mode": "series",
+            "receipts": 1000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 225.4684,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 15724544
+            },
+            "mode": "startup"
+          },
+          "mode": "series"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 14.8608,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22155264,
+              "working_set_bytes": 15749120
+            },
+            "mode": "valuation",
+            "pending": 1
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 226.2879,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22155264,
+              "working_set_bytes": 15724544
+            },
+            "mode": "startup"
+          },
+          "mode": "valuation"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 11.5883,
+            "envelopes": 2,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 16023552
+            },
+            "mode": "outbox"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 242.1022,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22147072,
+              "working_set_bytes": 15724544
+            },
+            "mode": "startup"
+          },
+          "mode": "outbox"
+        },
+        {
+          "sample": {
+            "completed": 1000,
+            "elapsed_ms": 775.5541,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 28729344,
+              "working_set_bytes": 16916480
+            },
+            "mode": "migrate"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 262.5163,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 22151168,
+              "working_set_bytes": 15728640
+            },
+            "mode": "startup"
+          },
+          "mode": "migrate"
+        },
+        {
+          "sample": {
+            "canonical_reads": 1,
+            "completed": 1000,
+            "elapsed_ms": 0.2297,
+            "index_point_reads": 3,
+            "index_visits": 1,
+            "items": 1,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 28667904,
+              "working_set_bytes": 17330176
+            },
+            "metadata_reads": 1,
+            "mode": "shadow",
+            "value_bytes_read": 1028
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 1000,
+            "elapsed_ms": 405.2604,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 28667904,
+              "working_set_bytes": 17231872
+            },
+            "mode": "startup"
+          },
+          "mode": "shadow"
+        }
+      ],
+      "completed": 1000
+    },
+    {
+      "inventory": {
+        "ts_journal": {
+          "rows": 60002,
+          "value_bytes": 25167750
+        },
+        "ts_mm_state": {
+          "rows": 10000,
+          "value_bytes": 1597788
+        },
+        "ts_reservations": {
+          "rows": 10000,
+          "value_bytes": 3725576
+        },
+        "ts_series": {
+          "rows": 10000,
+          "value_bytes": 7795433
+        },
+        "ts_settlements": {
+          "rows": 10001,
+          "value_bytes": 2825864
+        }
+      },
+      "samples": [
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 55093.3963,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 36921344,
+              "working_set_bytes": 20930560
+            },
+            "mode": "prepare"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 21.0204,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 8081408,
+              "working_set_bytes": 8081408
+            },
+            "mode": "startup"
+          },
+          "mode": "prepare"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 2049.0355,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149929984,
+              "working_set_bytes": 80949248
+            },
+            "mode": "audit"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2035.7358,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149164032,
+              "working_set_bytes": 80363520
+            },
+            "mode": "startup"
+          },
+          "mode": "audit"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 1099.629,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 178647040,
+              "working_set_bytes": 80609280
+            },
+            "mode": "recover",
+            "operations": 10002
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2104.1392,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149118976,
+              "working_set_bytes": 80351232
+            },
+            "mode": "startup"
+          },
+          "mode": "recover"
+        },
+        {
+          "sample": {
+            "blocked_scopes": 2,
+            "completed": 10000,
+            "completion_operation_comparisons": 100020000,
+            "elapsed_ms": 9469.0631,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 178647040,
+              "working_set_bytes": 81289216
+            },
+            "mode": "readiness"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2174.1947,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149184512,
+              "working_set_bytes": 80363520
+            },
+            "mode": "startup"
+          },
+          "mode": "readiness"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 160.4004,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149164032,
+              "working_set_bytes": 79908864
+            },
+            "mode": "risk",
+            "reservations": 10000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2176.8456,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149164032,
+              "working_set_bytes": 80367616
+            },
+            "mode": "startup"
+          },
+          "mode": "risk"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 127.8066,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149098496,
+              "working_set_bytes": 82972672
+            },
+            "mm_revision": 1,
+            "mode": "series",
+            "receipts": 10000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2092.0488,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149098496,
+              "working_set_bytes": 80367616
+            },
+            "mode": "startup"
+          },
+          "mode": "series"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 146.4636,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149110784,
+              "working_set_bytes": 80240640
+            },
+            "mode": "valuation",
+            "pending": 1
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2117.9827,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149110784,
+              "working_set_bytes": 80367616
+            },
+            "mode": "startup"
+          },
+          "mode": "valuation"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 113.143,
+            "envelopes": 2,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149155840,
+              "working_set_bytes": 82407424
+            },
+            "mode": "outbox"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2111.9911,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149155840,
+              "working_set_bytes": 80363520
+            },
+            "mode": "startup"
+          },
+          "mode": "outbox"
+        },
+        {
+          "sample": {
+            "completed": 10000,
+            "elapsed_ms": 8082.3242,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 212303872,
+              "working_set_bytes": 84393984
+            },
+            "mode": "migrate"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 2348.7668,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 149106688,
+              "working_set_bytes": 80371712
+            },
+            "mode": "startup"
+          },
+          "mode": "migrate"
+        },
+        {
+          "sample": {
+            "canonical_reads": 1,
+            "completed": 10000,
+            "elapsed_ms": 0.2254,
+            "index_point_reads": 3,
+            "index_visits": 1,
+            "items": 1,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 212267008,
+              "working_set_bytes": 91033600
+            },
+            "metadata_reads": 1,
+            "mode": "shadow",
+            "value_bytes_read": 1051
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 10000,
+            "elapsed_ms": 4025.877,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 212267008,
+              "working_set_bytes": 90927104
+            },
+            "mode": "startup"
+          },
+          "mode": "shadow"
+        }
+      ],
+      "completed": 10000
+    },
+    {
+      "inventory": {
+        "ts_journal": {
+          "rows": 600002,
+          "value_bytes": 256067805
+        },
+        "ts_mm_state": {
+          "rows": 100000,
+          "value_bytes": 16177790
+        },
+        "ts_reservations": {
+          "rows": 100000,
+          "value_bytes": 37655580
+        },
+        "ts_series": {
+          "rows": 100000,
+          "value_bytes": 79255440
+        },
+        "ts_settlements": {
+          "rows": 100001,
+          "value_bytes": 28655872
+        }
+      },
+      "samples": [
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 591741.4335,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 279891968,
+              "working_set_bytes": 109576192
+            },
+            "mode": "prepare"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21.1767,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 8065024,
+              "working_set_bytes": 8065024
+            },
+            "mode": "startup"
+          },
+          "mode": "prepare"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 20908.2286,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1449316352,
+              "working_set_bytes": 746754048
+            },
+            "mode": "audit"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 22228.3851,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447854080,
+              "working_set_bytes": 745725952
+            },
+            "mode": "startup"
+          },
+          "mode": "audit"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 10722.2055,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1740947456,
+              "working_set_bytes": 747622400
+            },
+            "mode": "recover",
+            "operations": 100002
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21341.4391,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447452672,
+              "working_set_bytes": 745291776
+            },
+            "mode": "startup"
+          },
+          "mode": "recover"
+        },
+        {
+          "sample": {
+            "status": "censored-timeout",
+            "limit_seconds": 300,
+            "completed": 100000,
+            "mode": "readiness"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21518.4889,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447927808,
+              "working_set_bytes": 745963520
+            },
+            "mode": "startup"
+          },
+          "mode": "readiness"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 1666.0635,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447477248,
+              "working_set_bytes": 745844736
+            },
+            "mode": "risk",
+            "reservations": 100000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21736.2039,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447477248,
+              "working_set_bytes": 745299968
+            },
+            "mode": "startup"
+          },
+          "mode": "risk"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 1377.1003,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447448576,
+              "working_set_bytes": 765353984
+            },
+            "mm_revision": 1,
+            "mode": "series",
+            "receipts": 100000
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21596.0194,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447448576,
+              "working_set_bytes": 745299968
+            },
+            "mode": "startup"
+          },
+          "mode": "series"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 1361.3902,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447518208,
+              "working_set_bytes": 745402368
+            },
+            "mode": "valuation",
+            "pending": 1
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21529.8612,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447518208,
+              "working_set_bytes": 745545728
+            },
+            "mode": "startup"
+          },
+          "mode": "valuation"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 1179.3883,
+            "envelopes": 2,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447911424,
+              "working_set_bytes": 764870656
+            },
+            "mode": "outbox"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21117.2963,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447911424,
+              "working_set_bytes": 745717760
+            },
+            "mode": "startup"
+          },
+          "mode": "outbox"
+        },
+        {
+          "sample": {
+            "completed": 100000,
+            "elapsed_ms": 78493.9644,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 2078515200,
+              "working_set_bytes": 758808576
+            },
+            "mode": "migrate"
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 21875.0503,
+            "label": "canonical-baseline",
+            "memory": {
+              "peak_working_set_bytes": 1447505920,
+              "working_set_bytes": 745295872
+            },
+            "mode": "startup"
+          },
+          "mode": "migrate"
+        },
+        {
+          "sample": {
+            "canonical_reads": 1,
+            "completed": 100000,
+            "elapsed_ms": 0.2192,
+            "index_point_reads": 3,
+            "index_visits": 1,
+            "items": 1,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 2078056448,
+              "working_set_bytes": 835719168
+            },
+            "metadata_reads": 1,
+            "mode": "shadow",
+            "value_bytes_read": 1074
+          },
+          "startup": {
+            "admission_verified": true,
+            "completed": 100000,
+            "elapsed_ms": 39627.8927,
+            "label": "shadow-enabled",
+            "memory": {
+              "peak_working_set_bytes": 2078056448,
+              "working_set_bytes": 835629056
+            },
+            "mode": "startup"
+          },
+          "mode": "shadow"
+        }
+      ],
+      "completed": 100000
+    }
+  ],
+  "schema": "optionx.recovery-benchmark/v1",
+  "measured_development_executable_sha256": "4B4B2191349AE3E2571688A15AA87C1B73BDEB1EA2201B5CB99564CB6926B793",
+  "date": "2026-12-14"
+}

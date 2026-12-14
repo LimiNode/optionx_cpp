@@ -167,6 +167,8 @@ jobs:
           trading_system_batch7d_a_test
           trading_system_batch7d_b_test trading_system_batch7d_b_consumer_test
           trading_system_batch7e_a_test trading_system_batch7e_a_consumer_test
+          trading_system_batch7e_b_test trading_system_batch7e_b_consumer_test
+          trading_system_recovery_benchmark
 
       - name: Build TradingView extension bridge smoke example
         run: cmake --build build-windows --config Debug --target tradingview_extension_bridge_smoke
@@ -233,6 +235,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\trading_system_batch7e_a_consumer_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\trading_system_batch7e_b_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\trading_system_batch7e_b_consumer_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\trading_system_recovery_benchmark.exe build-windows/recovery-smoke.mdbx 3 prepare ci-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($mode in @('recover','readiness','risk','series','valuation','outbox','migrate','shadow')) {
+            .\build-windows\Debug\trading_system_recovery_benchmark.exe build-windows/recovery-smoke.mdbx 3 $mode ci-smoke
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           .\build-windows\Debug\metatrader_file_bridge_smoke.exe --self-test
           .\build-windows\Debug\metatrader_file_command_writer_smoke.exe --self-test
           .\build-windows\Debug\metatrader_file_end_to_end_smoke.exe --self-test

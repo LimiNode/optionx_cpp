@@ -440,9 +440,14 @@ public:
     }
 
     static RecoveryResult recover(const TradingSystemStorage& storage) {
+        return recover_journal(storage.journal_events("EXECUTION_OPERATION"));
+    }
+
+private:
+    friend class detail::RecoveryDiscoveryIndex;
+    static RecoveryResult recover_journal(const StorageCollectionResult<JournalEvent>& events) {
         RecoveryResult result;
         result.kind = RecoveryResultKind::READY;
-        const auto events = storage.journal_events("EXECUTION_OPERATION");
         if (!events.succeeded()) {
             result.kind = events.kind == StorageResultKind::UNSUPPORTED_SCHEMA
                 ? RecoveryResultKind::UNSUPPORTED_SCHEMA
@@ -510,6 +515,7 @@ public:
         return result;
     }
 
+public:
     /// \brief Reconstructs readiness from durable facts only.
     ///
     /// This does not claim that an in-memory RiskAdmission owner was hydrated;

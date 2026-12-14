@@ -30,6 +30,7 @@
 #undef OPTIONX_RESTORE_SMALL_MACRO
 #endif
 #include "trading_system/ExecutionRecovery.hpp"
+#include "trading_system/detail/RecoveryDiscovery.hpp"
 #include "trading_system/detail/PlatformDtoMapper.hpp"
 #include "trading_system/detail/PlatformReceipts.hpp"
 #include "trading_system/detail/PlatformObservationHandoff.hpp"
