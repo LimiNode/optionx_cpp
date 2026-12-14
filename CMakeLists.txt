@@ -204,7 +204,7 @@ optionx_link_existing_dependencies(optionx_cpp
 
 option(OPTIONX_BUILD_SIMULATOR_EXAMPLES "Build offline simulator examples only" OFF)
 if(OPTIONX_BUILD_EXAMPLES OR OPTIONX_BUILD_SIMULATOR_EXAMPLES)
-    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark)
+    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark simulator_api_contract_example)
         add_executable(${simulator_example} examples/${simulator_example}.cpp)
         set_target_properties(${simulator_example} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
@@ -1134,6 +1134,8 @@ if(OPTIONX_BUILD_TESTS)
         simulator_core_consumer_test
         simulator_market_data_test
         simulator_market_data_consumer_test
+        simulator_api_contract_test
+        simulator_api_consumer_test
     )
     if(OPTIONX_LIGHTWEIGHT_BRIDGE_SMOKE_TESTS)
         list(APPEND OPTIONX_LIGHTWEIGHT_TESTS
@@ -1208,7 +1210,7 @@ if(OPTIONX_BUILD_TESTS)
 
         add_executable(${test_name} ${test_src})
         target_compile_features(${test_name} PRIVATE cxx_std_17)
-        if(test_name MATCHES "^simulator_market_data_.*test$")
+        if(test_name MATCHES "^simulator_(market_data|api)_.*test$")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             find_package(Threads REQUIRED)
