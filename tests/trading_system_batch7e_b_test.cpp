@@ -182,6 +182,25 @@ TEST(TradingSystemBatch7EB, GenerationRevisionAndUnsupportedManifestCannotBeIgno
     EXPECT_FALSE(s.audit_recovery_index().succeeded());
 }
 
+TEST(TradingSystemBatch7EB, WriterCannotPublishUnsupportedExtensionOrBackdatedRevisionAsTrustedHead) {
+    for (bool backdated : {false,true}) {
+        Database db; ts::TradingSystemStorage s(db.config()); migrate(s);
+        auto value=op();
+        ts::JournalEvent first{100,"EXECUTION_OPERATION","operation:"+value.operation_id,0,1,
+            ts::ExecutionRecoveryManager::operation_key(value),1,value};
+        { auto u=s.begin(); ASSERT_TRUE(u.append_journal(first).succeeded()); ASSERT_TRUE(u.commit().succeeded()); }
+        value.state=State::SUBMISSION_STARTED; value.state_revision=1;
+        ts::JournalEvent next{backdated?1U:101U,"EXECUTION_OPERATION","operation:"+value.operation_id,1,1,
+            ts::ExecutionRecoveryManager::operation_key(value),1,value};
+        if(!backdated) next.payload["platform_receipt_version"]=2;
+        { auto u=s.begin(); EXPECT_FALSE(u.append_journal(next).succeeded()); EXPECT_FALSE(u.commit().succeeded()); }
+        const auto canonical=ts::ExecutionRecoveryManager::recover(s);
+        ASSERT_TRUE(canonical.succeeded()) << canonical.diagnostic;
+        EXPECT_EQ(canonical.operations.at(value.operation_id).state_revision,0U);
+        EXPECT_TRUE(s.audit_recovery_index().succeeded());
+    }
+}
+
 TEST(TradingSystemBatch7EB, TerminalPhysicalGroupSurvivesUntilLogicalCompletionAndRestart) {
     Database db;
     auto broker = std::make_shared<ts::SimulatedExecutionAdapter::State>();

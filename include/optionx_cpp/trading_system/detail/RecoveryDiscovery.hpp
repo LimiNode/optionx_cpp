@@ -83,6 +83,9 @@ class RecoveryDiscoveryIndex {
                state == ExecutionOperationState::CANCELLED;
     }
     static ExecutionOperationRecord operation(const JournalEvent& event) {
+        require(!event.payload.contains("platform_receipt_version") ||
+            (event.payload.at("platform_receipt_version").is_number_integer() &&
+             event.payload.at("platform_receipt_version") == 1), "unsupported platform operation extension");
         const auto value = event.payload.get<ExecutionOperationRecord>();
         require(value.valid() && value.operation_id.size() <= 128 &&
                 value.client_operation_id.size() <= 256, "invalid recovery operation identity");
@@ -246,8 +249,10 @@ public:
             const auto op = operation(event);
             const auto old = s.m_recovery_index.find("h|" + op.operation_id, txn);
             if (old) {
-                const auto previous = operation(resolve(*old));
-                require(previous.state_revision != (std::numeric_limits<std::uint64_t>::max)() &&
+                const auto previous_event = resolve(*old);
+                const auto previous = operation(previous_event);
+                require(event.event_id > previous_event.event_id &&
+                    previous.state_revision != (std::numeric_limits<std::uint64_t>::max)() &&
                     op.state_revision == previous.state_revision + 1 &&
                     ExecutionRecoveryManager::same_identity(previous, op) &&
                     ExecutionRecoveryManager::transition_allowed(previous.state, op.state) &&

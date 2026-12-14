@@ -51,8 +51,9 @@ Canonical journal append, native settlement write and valuation resolution
 update the derived table inside their existing UOW. Logical completion removes
 group candidates in that same transaction; an unresolved operation remains in
 the outstanding set even if a contradictory completion is encountered.
-The head hook checks identity, revision continuity, transition and broker-ID
-stability using the canonical rules. Any failure poisons the whole UOW.
+The head hook checks supported operation-extension version, identity, increasing
+event ID, revision continuity, transition and broker-ID stability using the
+canonical rules. Any failure poisons the whole UOW.
 
 Every committed UOW increments the index revision and seals the manifest.
 The first index hook in a UOW checks the original manifest entry count before
@@ -118,6 +119,8 @@ cursors, missing/foreign/stale rows, revision gaps, generation/version errors,
 real physical settlement before group completion/restart, native pending FX,
 valuation-resolution rollback, aborted/restarted generation publication,
 unrelated writes after index damage, and history-independent outstanding scans.
+It also rejects unsupported operation extensions and backdated event IDs before
+they can publish a head that canonical restart recovery would reject.
 The dedicated consumer compiles through the supported aggregate in strict C++17.
 Windows/Ubuntu workflows build and execute both targets.
 
