@@ -111,6 +111,10 @@ supported public entry point or an internal leaf:
 
 ## Critical Defaults
 
+- Keep task worktrees in `.worktrees/`, builds and prebuilt dependencies in
+  `.build/`, scratch files and reports in `.tmp/`, and download caches in
+  `.cache/`, relative to the primary checkout. Do not create sibling task
+  directories outside the project. See [Git workflow](guides/git-workflow.md#local-workspace-layout).
 - For live Intrade Bar authorization smoke tests, use the ignored local config
   file `tests/intrade_bar_api/intrade_bar_api.local.env` for credentials and
   proxy settings. The file is not auto-discovered: select it explicitly with
