@@ -19,8 +19,8 @@ Batch 7A merged through PR #193 as `e81a43db85a31d6828fac72422e0fc5d384e718a`.
 [Batch 7C-B](trading-system-batch7c-b.md) adds bound durable receipts and offline
 known-ID queries. [7D-B](trading-system-batch7d-b.md) integrates the offline
 platform owner and existing logical completion; it is not a live runtime.
-The next architecture gate is [7E-0](trading-system-batch7e.md): approve durable
-delivery contracts before the separate outbox (7E-A) and recovery-index (7E-B)
+The approved architecture gate is [7E-0](trading-system-batch7e.md): durable
+delivery contracts precede the separate [outbox (7E-A)](trading-system-batch7e-a.md) and recovery-index (7E-B)
 code PRs. Neither is authorized for automatic merge or production execution.
 Every later stage must
 preserve the existing broker, Router, task and storage contracts; no live
@@ -191,9 +191,10 @@ Every batch requires:
 The separate Batch 5A, 5B, 5C, 7A, 7B and 7C-A review gates are complete. Stop
 after each independent review. The later offline 7D integration does not waive
 the separate 7E outbox/index review gates or authorize live execution.
-SIM-3C is a separate documentation-only gate for multi-source simulator quote
-provenance, fallback and deterministic expiry evidence. It does not authorize
-SIM-4 or implementation changes to the current single-source adapter.
+SIM-3C has its own reviewed contract (#207) and separate Draft implementation
+gate for multi-source simulator provenance, fallback and deterministic expiry
+evidence. The first offline subset preserves single-source defaults and does
+not authorize SIM-4 or Trading System integration.
 These stages do not include live Polymarket integration, an exchange
 orderbook/position engine, a GUI/graph editor, an FX aggregation engine, or a
 new scheduler/event bus.

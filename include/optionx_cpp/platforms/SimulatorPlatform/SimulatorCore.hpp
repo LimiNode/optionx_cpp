@@ -19,7 +19,7 @@ namespace optionx::platforms {
         std::string symbol;
         std::int64_t timestamp_ms = 0;
         std::int64_t price_units = 0;
-        std::size_t observation_id = 0; ///< Assigned from input order, not caller data.
+        std::size_t observation_id = 0; ///< Fixture order or explicit replay identity; zero allocates locally.
         std::int64_t received_ms = 0; ///< Simulator owner observation time; fixtures use zero.
         std::uint64_t provider_key = 0;
         std::uint64_t provider_instance = 0;
@@ -27,6 +27,24 @@ namespace optionx::platforms {
         std::uint64_t provider_received_ms = 0; ///< Provider metadata, not the decision clock.
         std::uint32_t price_decimals = 0;
         SimulatorPriceSide price_side = SimulatorPriceSide::REFERENCE;
+        std::string source_key;
+        std::string subscription_identity;
+        std::uint64_t ready_epoch = 0;
+        std::string provider_symbol;
+        std::string compatibility_profile;
+        std::uint32_t selection_policy_version = 0;
+        std::string selection_policy;
+        std::vector<std::string> source_plan;
+        std::vector<std::uint32_t> source_priorities;
+        std::vector<std::string> rejected_sources; ///< Ordered source key + named failure reason.
+    };
+
+    /// \brief Economic price time and owner receive cutoff are deliberately independent.
+    struct SimulatorQuoteRequest {
+        std::string symbol;
+        std::int64_t price_time_ms = 0;
+        std::int64_t receive_cutoff_ms = 0;
+        std::optional<SimulatorTick> opening_quote;
     };
 
     /// \class SimulatorQuoteFixture
@@ -77,6 +95,7 @@ namespace optionx::platforms {
         std::int64_t response_delay_ms = 0;
         std::int64_t max_quote_age_ms = 0;
         std::size_t max_records = 4096;
+        std::int64_t bounded_wait_ms = 0; ///< Collect expiry evidence until this finite offset.
     };
 
     /// \brief Queue acceptance does not imply admission, reservation or opening.
@@ -126,6 +145,8 @@ namespace optionx::platforms {
         std::optional<SimulatorTick> open_quote;
         std::optional<SimulatorTick> close_quote;
         std::optional<std::int64_t> net_profit_minor; ///< Authoritative net P&L, not total return.
+        std::optional<std::int64_t> wait_deadline_ms;
+        std::optional<std::int64_t> finalization_ms;
     };
 
     /// \class SimulatorCore
@@ -136,6 +157,7 @@ namespace optionx::platforms {
     public:
         using callback_t = std::function<void(const SimulatorTrade&)>;
         using quote_selector_t = std::function<std::optional<SimulatorTick>(const std::string&, std::int64_t)>;
+        using asof_selector_t = std::function<std::optional<SimulatorTick>(const SimulatorQuoteRequest&)>;
 
         SimulatorCore(SimulatorAccountConfig account, SimulatorExecutionConfig execution,
                       SimulatorPolicySnapshot policy, SimulatorQuoteFixture quotes,
@@ -148,13 +170,20 @@ namespace optionx::platforms {
         SimulatorCore(SimulatorAccountConfig account, SimulatorExecutionConfig execution,
                       SimulatorPolicySnapshot policy, quote_selector_t quotes,
                       std::int64_t start_ms = 0)
+            : SimulatorCore(std::move(account), execution, std::move(policy),
+                adapt_selector(std::move(quotes)), start_ms) {}
+
+        /// \brief Settlement selects the opening source at expiry with an explicit receive cutoff.
+        SimulatorCore(SimulatorAccountConfig account, SimulatorExecutionConfig execution,
+                      SimulatorPolicySnapshot policy, asof_selector_t quotes,
+                      std::int64_t start_ms = 0)
             : m_execution(execution), m_policy(std::move(policy)), m_quotes(std::move(quotes)),
               m_now(start_ms) {
             if (account.account_id.empty() || account.account_id.size() > 64 ||
                 account.currency < CurrencyType::USD || account.currency > CurrencyType::KZT ||
                 account.money_decimals > 8 || account.initial_balance_minor < 0 || start_ms < 0 ||
                 execution.open_delay_ms < 0 || execution.response_delay_ms < 0 ||
-                execution.max_quote_age_ms < 0 || execution.max_records == 0 ||
+                execution.max_quote_age_ms < 0 || execution.bounded_wait_ms < 0 || execution.max_records == 0 ||
                 execution.max_records > 1000000 || !m_quotes)
                 throw std::invalid_argument("simulator account/execution configuration");
             m_account.config = std::move(account);
@@ -270,6 +299,7 @@ namespace optionx::platforms {
                     trade.phase = SimulatorTradePhase::UNRESOLVED;
                     trade.unresolved_reason = SimulatorUnresolvedReason::SHUTDOWN;
                 }
+                if (!trade.finalization_ms) trade.finalization_ms = m_now;
             }
             for (auto& record : m_records) deliver(record);
         }
@@ -289,6 +319,12 @@ namespace optionx::platforms {
         }
 
     private:
+        static asof_selector_t adapt_selector(quote_selector_t select) {
+            if (!select) return {};
+            return [select = std::move(select)](const SimulatorQuoteRequest& request) {
+                return select(request.symbol, request.price_time_ms);
+            };
+        }
         static constexpr std::int64_t max_money = (std::numeric_limits<std::int64_t>::max)();
         enum class EventKind { ADMIT, OPEN, SETTLE, NOTIFY };
         struct Event { std::int64_t when; std::uint64_t sequence; EventKind kind; std::size_t index; };
@@ -347,6 +383,7 @@ namespace optionx::platforms {
             record.trade.phase = SimulatorTradePhase::FAILED_OPEN;
             record.trade.outcome = TradeState::OPEN_ERROR;
             record.trade.error = error;
+            record.trade.finalization_ms = m_now;
             schedule(m_now, EventKind::NOTIFY, index);
         }
 
@@ -364,7 +401,9 @@ namespace optionx::platforms {
             }
             const auto when = m_now + m_execution.open_delay_ms;
             const auto duration_ms = static_cast<std::int64_t>(trade.order.duration_seconds) * 1000;
-            if (duration_ms > max_money - when || m_execution.response_delay_ms > max_money - when - duration_ms) {
+            if (duration_ms > max_money - when ||
+                m_execution.bounded_wait_ms > max_money - when - duration_ms ||
+                m_execution.response_delay_ms > max_money - when - duration_ms - m_execution.bounded_wait_ms) {
                 fail(record, index, TradeErrorCode::INVALID_EXPIRY_TIME); return;
             }
             // Construct identity before mutating ledger; allocation failure cannot leak reserve.
@@ -384,25 +423,31 @@ namespace optionx::platforms {
         }
 
         std::optional<SimulatorTick> quote(SimulatorTrade& trade) const {
-            auto tick = m_quotes(trade.order.symbol, m_now);
+            const auto price_time = trade.open_quote ? *trade.expiry_ms : m_now;
+            auto tick = m_quotes({trade.order.symbol, price_time, m_now, trade.open_quote});
             if (tick && (tick->symbol != trade.order.symbol || tick->price_units <= 0 ||
-                         tick->timestamp_ms < 0 || tick->timestamp_ms > m_now ||
+                         tick->timestamp_ms < 0 || tick->timestamp_ms > price_time ||
                          tick->received_ms < 0 || tick->received_ms > m_now))
                 tick.reset();
             if (!tick) trade.unresolved_reason = SimulatorUnresolvedReason::MISSING_QUOTE;
-            else if (m_now - tick->timestamp_ms > m_execution.max_quote_age_ms) {
+            else if (price_time - tick->timestamp_ms > m_execution.max_quote_age_ms) {
                 trade.unresolved_reason = SimulatorUnresolvedReason::STALE_QUOTE;
                 tick.reset();
             }
             else if (trade.open_quote &&
                 std::tie(tick->provider_key, tick->provider_instance, tick->source_generation,
-                         tick->price_decimals, tick->price_side) !=
+                         tick->price_decimals, tick->price_side, tick->source_key,
+                         tick->subscription_identity, tick->ready_epoch, tick->compatibility_profile,
+                         tick->provider_symbol) !=
                 std::tie(trade.open_quote->provider_key, trade.open_quote->provider_instance,
                          trade.open_quote->source_generation, trade.open_quote->price_decimals,
-                         trade.open_quote->price_side)) {
+                         trade.open_quote->price_side, trade.open_quote->source_key,
+                         trade.open_quote->subscription_identity, trade.open_quote->ready_epoch,
+                         trade.open_quote->compatibility_profile, trade.open_quote->provider_symbol)) {
                 trade.unresolved_reason = SimulatorUnresolvedReason::INCOMPATIBLE_SOURCE;
                 tick.reset();
             }
+            if (tick) trade.unresolved_reason = SimulatorUnresolvedReason::NONE;
             return tick;
         }
 
@@ -424,6 +469,7 @@ namespace optionx::platforms {
             trade.payout_ppm = policy.values.payout_ppm;
             trade.open_ms = m_now;
             trade.expiry_ms = m_now + static_cast<std::int64_t>(trade.order.duration_seconds) * 1000;
+            trade.wait_deadline_ms = *trade.expiry_ms + m_execution.bounded_wait_ms;
             record.maximum_profit = *profit;
             release_pending(record);
             m_account.exposure_minor += trade.order.stake_minor;
@@ -431,13 +477,14 @@ namespace optionx::platforms {
             m_profit_headroom += *profit;
             trade.phase = SimulatorTradePhase::OPEN;
             trade.outcome = TradeState::OPEN_SUCCESS;
-            schedule(*trade.expiry_ms, EventKind::SETTLE, index);
+            schedule(*trade.wait_deadline_ms, EventKind::SETTLE, index);
         }
 
         void settle(Record& record, std::size_t index) {
             auto& trade = record.trade;
             if (trade.phase != SimulatorTradePhase::OPEN) return;
             auto tick = quote(trade);
+            trade.finalization_ms = m_now;
             if (!tick) {
                 trade.phase = SimulatorTradePhase::UNRESOLVED;
                 schedule(m_now + m_execution.response_delay_ms, EventKind::NOTIFY, index);
@@ -474,7 +521,7 @@ namespace optionx::platforms {
 
         SimulatorExecutionConfig m_execution;
         SimulatorPolicySnapshot m_policy;
-        quote_selector_t m_quotes;
+        asof_selector_t m_quotes;
         SimulatorAccountSnapshot m_account;
         std::vector<Record> m_records;
         std::vector<Event> m_events;

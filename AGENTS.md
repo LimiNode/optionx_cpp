@@ -20,6 +20,8 @@
   последовательность небольших PR и первый synthetic vertical slice.
 - [Durable delivery and recovery proposal](guides/trading-system-batch7e.md) -
   7E-0 audit, outbox review gate and bounded recovery index plan.
+- [Trading system 7E-A](guides/trading-system-batch7e-a.md) - transactional
+  history outbox, bounded delivery, target receipt and ACK/crash contract.
 - [SimulatorPlatform contract](guides/simulator-platform-contract.md) -
   SIM-0: независимая paper-trading платформа, правила, котировки и инварианты.
 - [Offline simulator core](guides/simulator-core.md) - SIM-2: bounded manual-clock
@@ -27,7 +29,7 @@
 - [Simulator market data](guides/simulator-market-data.md) - SIM-3: scoped Router
   binding, owner receive time, strict as-of quotes and unresolved exposure.
 - [Simulator multi-source contract](guides/simulator-market-data-multisource.md) -
-  SIM-3C design-only source priority, fallback, provenance and expiry evidence.
+  SIM-3C source priority, fallback, provenance, expiry evidence and offline runtime limits.
 - [Platform API guide](guides/platform-api-guide.md) - практический справочник
   по платформам, модулям, событиям, DTO, storage и bridge API.
 - [API and header contracts](guides/api-and-header-contracts.md) - публичный
