@@ -7,6 +7,7 @@
 
 #include "RiskAdmission.hpp"
 #include "SeriesProgression.hpp"
+#include "DurableNotification.hpp"
 
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <nlohmann/json.hpp>
@@ -991,7 +992,9 @@ public:
           m_group_settlement_index(m_connection, "ts_group_settlement_index"),
           m_valuation_resolutions(m_connection, "ts_valuation_resolutions"),
           m_series(m_connection, "ts_series"), m_mm_state(m_connection, "ts_mm_state"),
-          m_sequences(m_connection, "ts_sequences") {
+          m_sequences(m_connection, "ts_sequences"),
+          m_outbox(m_connection, "ts_outbox"), m_outbox_pending(m_connection, "ts_outbox_pending"),
+          m_outbox_acks(m_connection, "ts_outbox_acks"), m_outbox_meta(m_connection, "ts_outbox_meta") {
         audit_admission_scope_index();
     }
 
@@ -1032,6 +1035,12 @@ public:
 
     StorageReadResult<SettlementRecord> settlement(SettlementId id) const {
         return read_json<SettlementRecord>(m_settlements, std::to_string(id), detail::settlement_record_from_json);
+    }
+
+    StorageReadResult<SettlementRecord> settlement(
+        SettlementId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<SettlementRecord>(
+            m_settlements, std::to_string(id), detail::settlement_record_from_json, transaction);
     }
 
     StorageReadResult<ValuationResolutionRecord> valuation_resolution(SettlementId id) const {
@@ -1077,6 +1086,34 @@ public:
         }
     }
 
+    StorageCollectionResult<SettlementRecord> settlements_for_group(
+        ExecutionGroupId id, const mdbxc::Transaction& transaction) const {
+        try {
+            std::vector<SettlementRecord> values;
+            const auto bounds = detail::group_index_bounds(id);
+            const auto index_entries = m_group_settlement_index.range<std::vector>(
+                bounds.first, bounds.second, transaction);
+            for (const auto& entry : index_entries) {
+                if (entry.first.rfind(bounds.first, 0) != 0)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "invalid group settlement index key"};
+                const auto settlement_id = std::stoull(entry.second);
+                const auto key_id = std::stoull(entry.first.substr(bounds.first.size()));
+                if (settlement_id == 0 || settlement_id != key_id)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group settlement index key/value mismatch"};
+                const auto value = settlement(settlement_id, transaction);
+                if (value.kind == StorageResultKind::NOT_FOUND)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group index points to missing fact"};
+                if (!value.found()) return {value.kind, {}, value.message};
+                if (value.value->settlement.execution_group_id != id)
+                    return {StorageResultKind::STORAGE_ERROR, {}, "group index points to another group"};
+                values.push_back(*value.value);
+            }
+            return {StorageResultKind::APPLIED, std::move(values), {}};
+        } catch (const std::exception& error) {
+            return {StorageResultKind::STORAGE_ERROR, {}, error.what()};
+        }
+    }
+
     StorageCollectionResult<SettlementRecord> pending_valuations() const {
         auto all = read_all_json<SettlementRecord>(
             m_settlements, detail::settlement_record_from_json,
@@ -1098,6 +1135,12 @@ public:
 
     StorageReadResult<ExecutionRosterRecord> roster(ExecutionGroupId id) const {
         return read_json<ExecutionRosterRecord>(m_rosters, std::to_string(id), detail::roster_from_json);
+    }
+
+    StorageReadResult<ExecutionRosterRecord> roster(
+        ExecutionGroupId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<ExecutionRosterRecord>(
+            m_rosters, std::to_string(id), detail::roster_from_json, transaction);
     }
 
     StorageReadResult<ReservationRecord> reservation(std::uint64_t id) const {
@@ -1122,6 +1165,12 @@ public:
     StorageReadResult<PhysicalTradeRecord> physical_trade(std::uint64_t id) const {
         return read_json<PhysicalTradeRecord>(m_physical_trades, std::to_string(id),
                                               detail::physical_trade_from_json);
+    }
+
+    StorageReadResult<PhysicalTradeRecord> physical_trade(
+        std::uint64_t id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<PhysicalTradeRecord>(
+            m_physical_trades, std::to_string(id), detail::physical_trade_from_json, transaction);
     }
 
     StorageReadResult<AccountIdentityRecord> account(std::uint64_t id) const {
@@ -1162,8 +1211,20 @@ public:
         return read_json<SeriesCheckpoint>(m_series, std::to_string(id), detail::checkpoint_from_json);
     }
 
+    StorageReadResult<SeriesCheckpoint> series(
+        SeriesId id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<SeriesCheckpoint>(
+            m_series, std::to_string(id), detail::checkpoint_from_json, transaction);
+    }
+
     StorageReadResult<MoneyManagementStateRecord> money_management(const std::string& id) const {
         return read_json<MoneyManagementStateRecord>(m_mm_state, id, detail::mm_from_json);
+    }
+
+    StorageReadResult<MoneyManagementStateRecord> money_management(
+        const std::string& id, const mdbxc::Transaction& transaction) const {
+        return read_json_in_transaction<MoneyManagementStateRecord>(
+            m_mm_state, id, detail::mm_from_json, transaction);
     }
 
     /// \brief Performs the full roster/reservation integrity audit.
@@ -1207,6 +1268,12 @@ public:
     class UnitOfWork;
     UnitOfWork begin();
 
+    /// \brief Bounded per-consumer page; no transaction survives the return.
+    StorageCollectionResult<DurableNotification> pending_notifications(
+        const std::string& consumer, std::size_t max_items = notification_page_max_items,
+        std::size_t max_bytes = notification_page_max_bytes) const;
+    StorageReadResult<DurableNotification> notification(const std::string& id) const;
+
     /// \brief Full startup/maintenance comparison against canonical facts.
     StorageResult audit_admission_scope_index();
 
@@ -1234,20 +1301,24 @@ private:
     mutable mdbxc::KeyValueTable<std::string, std::string> m_series;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_mm_state;
     mutable mdbxc::KeyValueTable<std::string, std::string> m_sequences;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_pending;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_acks;
+    mutable mdbxc::KeyValueTable<std::string, std::string> m_outbox_meta;
     mutable std::mutex m_write_mutex;
     bool m_admission_scope_index_verified = true;
 
     static mdbxc::Config normalize_config(mdbxc::Config config) {
-        if (config.max_dbs < 18) config.max_dbs = 18;
+        if (config.max_dbs < 24) config.max_dbs = 24;
         return config;
     }
 
     template<class T, class Parser>
-    StorageReadResult<T> read_json(const mdbxc::KeyValueTable<std::string, std::string>& table,
-                                   const std::string& key, Parser parser) const {
+    StorageReadResult<T> read_json_in_transaction(
+        const mdbxc::KeyValueTable<std::string, std::string>& table,
+        const std::string& key, Parser parser, const mdbxc::Transaction& transaction) const {
         try {
-            auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
-            const auto value = table.find(key, txn);
+            const auto value = table.find(key, transaction);
             if (!value) return {StorageResultKind::NOT_FOUND, std::nullopt, {}};
             const auto document = nlohmann::json::parse(*value);
             if (!document.contains("schema_version")) {
@@ -1263,6 +1334,17 @@ private:
                         "invalid durable record"};
             }
             return {StorageResultKind::APPLIED, std::move(parsed), {}};
+        } catch (const std::exception& error) {
+            return {StorageResultKind::STORAGE_ERROR, std::nullopt, error.what()};
+        }
+    }
+
+    template<class T, class Parser>
+    StorageReadResult<T> read_json(const mdbxc::KeyValueTable<std::string, std::string>& table,
+                                   const std::string& key, Parser parser) const {
+        try {
+            auto transaction = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
+            return read_json_in_transaction<T>(table, key, parser, transaction);
         } catch (const std::exception& error) {
             return {StorageResultKind::STORAGE_ERROR, std::nullopt, error.what()};
         }
@@ -1353,6 +1435,11 @@ public:
 
     /// \brief Marks a failed staged transition uncommittable, including its earlier writes.
     StorageResult reject(StorageResult result) { return fail(std::move(result)); }
+
+    /// \brief Durable opt-in for new transitions only; no implicit legacy backfill.
+    StorageResult register_history_consumer(const std::string& source_namespace, const std::string& consumer);
+    /// \brief Caller supplies the receipt only after target commit; never broker execution.
+    StorageResult acknowledge_notification(const ProjectionReceipt& receipt);
 
     StorageResult append_journal(const JournalEvent& event) {
         if (event.event_type == "GROUP_COMPLETION") {
@@ -2150,6 +2237,11 @@ public:
             const auto physical_result = put_physical_trade(
                 *transition.physical_trade, transition.expected_physical_trade_revision);
             if (physical_result.kind != StorageResultKind::APPLIED) return physical_result;
+            const auto notification = append_notification(transition.journal,
+                "PHYSICAL_SETTLEMENT_CONFIRMED", nlohmann::json{
+                    {"settlement", detail::settlement_record_to_json(persisted)},
+                    {"physical_trade", detail::physical_trade_to_json(*transition.physical_trade)}});
+            if (!notification.succeeded()) return notification;
             return persisted.logical_outcome_ready
                 ? StorageResult{StorageResultKind::APPLIED, {}}
                 : StorageResult{StorageResultKind::PENDING_VALUATION,
@@ -2256,6 +2348,20 @@ public:
                 result.kind != StorageResultKind::APPLIED) return result;
             if (auto result = clear_group_scope_index(*completion);
                 result.kind != StorageResultKind::APPLIED) return result;
+            // Reference immutable canonical roster/evidence, not a copy of growing series history.
+            const auto roster_bytes = m_storage.m_rosters.find(
+                std::to_string(persisted.settlement.execution_group_id), m_transaction);
+            const auto notification = append_notification(*completion, "EXECUTION_GROUP_COMPLETED",
+                nlohmann::json{{"group_id", persisted.settlement.execution_group_id},
+                    {"intent_id", persisted.settlement.intent_id}, {"outcome", completion->payload},
+                    {"roster_key", std::to_string(persisted.settlement.execution_group_id)},
+                    {"roster_digest", detail::notifications::digest(*roster_bytes)},
+                    {"terminal_evidence_index", std::to_string(persisted.settlement.execution_group_id)},
+                    {"series_id", transition.series->series.series_id},
+                    {"series_revision", transition.series->series.state_revision},
+                    {"mm_instance_id", transition.money_management->module_instance_id},
+                    {"mm_revision", transition.money_management->state_revision}});
+            if (!notification.succeeded()) return notification;
             return {StorageResultKind::APPLIED, {}};
         } catch (const std::exception& error) {
             return fail({StorageResultKind::STORAGE_ERROR, error.what()});
@@ -3427,6 +3533,8 @@ private:
     }
 
     TradingSystemStorage& m_storage;
+    StorageResult append_notification(const JournalEvent& event, const std::string& type,
+                                     const nlohmann::json& payload);
     std::unique_lock<std::mutex> m_write_lock;
     mdbxc::Transaction m_transaction;
     bool m_failed = false;
@@ -3452,5 +3560,7 @@ inline StorageResult TradingSystemStorage::audit_admission_scope_index() {
 }
 
 } // namespace optionx::trading_system
+
+#include "detail/DurableNotification.ipp"
 
 #endif // OPTIONX_HEADER_TRADING_SYSTEM_STORAGE_HPP_INCLUDED
