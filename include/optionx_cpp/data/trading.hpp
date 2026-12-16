@@ -47,6 +47,7 @@
 #include "trading/SignalRecord.hpp"
 #include "trading/TradeRecord.hpp"
 #include "trading/TradeRecordFilter.hpp"
+#include "trading/TradeRecordSelection.hpp"
 #include "trading/TradeRecordQuery.hpp"
 #include "trading/TradeHistoryResult.hpp"
 #include "trading/trade_state_traits.hpp"

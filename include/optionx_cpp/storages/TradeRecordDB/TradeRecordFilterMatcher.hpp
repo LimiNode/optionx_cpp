@@ -7,7 +7,9 @@
 
 #include <cstdint>
 #include <cstddef>
-#include <chrono>
+#include <algorithm>
+#include <optional>
+#include <vector>
 
 #include <time_shield.hpp>
 
@@ -24,54 +26,55 @@ namespace optionx::storage {
         /// \param query Query containing time range, time field, range mode, and filter.
         /// \return True if the record satisfies both time range and all active filter predicates.
         static bool match(const TradeRecord& record, const TradeRecordQuery& query) noexcept {
-            const auto ts = optionx::select_timestamp_ms(record, query.time_field);
+            return match(record, query.selection);
+        }
 
-            // Time range check
-            if (query.range_mode != optionx::TimeRangeMode::NONE) {
-                if (ts < query.start_ms) return false;
-                if (query.range_mode == optionx::TimeRangeMode::CLOSED) {
-                    if (ts > query.stop_ms) return false;
-                } else {
-                    if (ts >= query.stop_ms) return false;
+        /// \brief Tests time and field predicates on the supplied snapshot.
+        static bool match(const TradeRecord& record, const TradeRecordSelection& selection) noexcept {
+            const auto ts = select_timestamp_ms(record, selection.time_field);
+            const auto mode = selection.resolved_range_mode();
+            if (mode != TimeRangeMode::NONE) {
+                if (ts < selection.start_ms) return false;
+                if (mode == TimeRangeMode::CLOSED ? ts > selection.stop_ms : ts >= selection.stop_ms) {
+                    return false;
                 }
             }
-
-            return match_filter(record, query.filter, query.time_zone, ts);
+            return match_filter(record, selection.filter, selection.time_zone, ts);
         }
 
         /// \brief Matches a record against a TradeRecordFilter with optional timezone.
         /// \param record Trade record to test.
         /// \param filter Filter predicates.
         /// \param time_zone Local-time context for component filters.
-        /// \param selected_ms Pre-computed selected timestamp (0 = derive from record).
+        /// \param selected_ms Pre-computed selected timestamp; absent means AUTO.
         /// \return True if the record passes all active filter predicates.
         static bool match_filter(
                 const TradeRecord& record,
                 const TradeRecordFilter& filter,
                 const optionx::TradeTimeZone& time_zone = optionx::TradeTimeZone::utc(),
-                std::int64_t selected_ms = 0) noexcept {
+                std::optional<std::int64_t> selected_ms = std::nullopt) noexcept {
 
-            if (!filter.platforms.match(record.platform_type)) return false;
-            if (!filter.accounts.match(record.account_type)) return false;
-            if (!filter.currencies.match(record.currency)) return false;
-            if (!filter.option_types.match(record.option_type)) return false;
-            if (!filter.order_types.match(record.order_type)) return false;
-            if (!filter.trade_states.match(record.trade_state)) return false;
-            if (!filter.error_codes.match(record.error_code)) return false;
+            if (!accepts(filter.platform_types, filter.excluded_platform_types, record.platform_type)) return false;
+            if (!accepts(filter.account_types, filter.excluded_account_types, record.account_type)) return false;
+            if (!accepts(filter.trade_currencies, filter.excluded_trade_currencies, record.currency)) return false;
+            if (!accepts(filter.option_types, filter.excluded_option_types, record.option_type)) return false;
+            if (!accepts(filter.order_types, filter.excluded_order_types, record.order_type)) return false;
+            if (!accepts(filter.trade_states, filter.excluded_trade_states, record.trade_state)) return false;
+            if (!accepts(filter.error_codes, filter.excluded_error_codes, record.error_code)) return false;
 
-            if (!filter.symbols.match(record.symbol)) return false;
-            if (!filter.signals.match(record.signal_name)) return false;
-            if (!filter.user_data.match(record.user_data)) return false;
-            if (!filter.mm_group_names.match(record.mm_group_name)) return false;
+            if (!accepts(filter.symbols, filter.excluded_symbols, record.symbol)) return false;
+            if (!accepts(filter.signal_names, filter.excluded_signal_names, record.signal_name)) return false;
+            if (!accepts(filter.user_data, filter.excluded_user_data, record.user_data)) return false;
+            if (!accepts(filter.mm_group_names, filter.excluded_mm_group_names, record.mm_group_name)) return false;
 
-            if (!filter.account_ids.match(record.account_id)) return false;
-            if (!filter.option_ids.match(record.option_id)) return false;
-            if (!filter.trade_ids.match(record.trade_id)) return false;
-            if (!filter.signal_ids.match(record.signal_id)) return false;
-            if (!filter.unique_ids.match(record.unique_id)) return false;
+            if (!accepts(filter.account_ids, filter.excluded_account_ids, record.account_id)) return false;
+            if (!accepts(filter.option_ids, filter.excluded_option_ids, record.option_id)) return false;
+            if (!accepts(filter.trade_ids, filter.excluded_trade_ids, record.trade_id)) return false;
+            if (!accepts(filter.signal_ids, filter.excluded_signal_ids, record.signal_id)) return false;
+            if (!accepts(filter.unique_ids, filter.excluded_unique_ids, record.unique_id)) return false;
 
-            if (!filter.durations.match(record.duration)) return false;
-            if (!filter.mm_steps.match(record.mm_step)) return false;
+            if (!accepts(filter.durations, filter.excluded_durations, record.duration)) return false;
+            if (!accepts(filter.mm_steps, filter.excluded_mm_steps, record.mm_step)) return false;
 
             if (filter.only_terminal && !optionx::is_terminal_trade_state(record.trade_state)) return false;
             if (filter.only_non_terminal && optionx::is_terminal_trade_state(record.trade_state)) return false;
@@ -94,11 +97,13 @@ namespace optionx::storage {
             if (filter.max_delay && record.delay > *filter.max_delay) return false;
 
             // Local-time component filters
-            if (selected_ms == 0) {
-                selected_ms = optionx::select_timestamp_ms(record, optionx::TradeRecordTimeField::AUTO);
-            }
-            if (selected_ms > 0) {
-                const auto local_ms = time_zone.to_local_ms(selected_ms);
+            if (filter.use_second_of_day || !filter.hours.empty() || !filter.excluded_hours.empty() ||
+                !filter.weekdays.empty() || !filter.excluded_weekdays.empty() ||
+                !filter.month_days.empty() || !filter.excluded_month_days.empty() ||
+                !filter.months.empty() || !filter.excluded_months.empty()) {
+                const auto ts = selected_ms ? *selected_ms : select_timestamp_ms(record, TradeRecordTimeField::AUTO);
+                if (ts <= 0) return false;
+                const auto local_ms = time_zone.to_local_ms(ts);
                 const auto sec = time_shield::ms_to_sec<time_shield::ts_t>(local_ms);
                 const auto dt = time_shield::to_date_time<time_shield::DateTimeStruct>(sec);
 
@@ -109,10 +114,10 @@ namespace optionx::storage {
                 const auto second_of_day = static_cast<std::int64_t>(
                     dt.hour * 3600 + dt.min * 60 + dt.sec);
 
-                if (!filter.hours.empty() && !filter.hours.match(hour)) return false;
-                if (!filter.weekdays.empty() && !filter.weekdays.match(weekday)) return false;
-                if (!filter.month_days.empty() && !filter.month_days.match(month_day)) return false;
-                if (!filter.months.empty() && !filter.months.match(month)) return false;
+                if (!accepts(filter.hours, filter.excluded_hours, hour)) return false;
+                if (!accepts(filter.weekdays, filter.excluded_weekdays, weekday)) return false;
+                if (!accepts(filter.month_days, filter.excluded_month_days, month_day)) return false;
+                if (!accepts(filter.months, filter.excluded_months, month)) return false;
 
                 if (filter.use_second_of_day) {
                     if (!optionx::match_second_of_day(second_of_day,
@@ -123,6 +128,16 @@ namespace optionx::storage {
             }
 
             return true;
+        }
+
+    private:
+        template<class T>
+        static bool accepts(const std::vector<T>& allowed, const std::vector<T>& excluded,
+                            const T& value) noexcept {
+            const auto contains = [&](const auto& values) {
+                return std::find(values.begin(), values.end(), value) != values.end();
+            };
+            return (allowed.empty() || contains(allowed)) && !contains(excluded);
         }
     };
 

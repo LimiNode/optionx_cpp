@@ -20,7 +20,7 @@ int main() {
     // TradeRecordDB stores normalized trade lifecycle snapshots in an MDBX
     // environment. relative_to_exe keeps the example data next to the binary.
     mdbxc::Config config = optionx::storage::TradeRecordDB::default_config();
-    config.pathname = "data/examples/trade_record_db";
+    config.pathname = "data/examples/trade_record_db_v2";
     config.max_dbs = 4;
     config.no_subdir = false;
     config.relative_to_exe = true;
@@ -36,6 +36,7 @@ int main() {
     // execution starts.
     optionx::TradeRequest request;
     request.symbol = "EURUSD";
+    request.signal_id = 42;
     request.signal_name = "mean-reversion";
     request.comment = "example trade";
     request.account_id = 7001;
@@ -72,30 +73,64 @@ int main() {
         std::cout << "Found by trade ID, symbol: " << found_by_id.record.symbol << std::endl;
     }
 
-    auto closed_record = make_closed_record(open_write.record, open_timestamp + 60000);
-    auto close_write = db.upsert(closed_record);
-    if (!close_write.ok()) {
-        std::cerr << "Close record update failed: " << close_write.message << std::endl;
+    // Two physical legs of one signal, distinct account and local/broker IDs.
+    const auto closed = make_closed_record(open_write.record, open_timestamp + 60000);
+    auto second = closed;
+    second.trade_id = db.get_trade_id();
+    if (!second.trade_id) return 1;
+    second.account_id = 7002;
+    second.option_id = 123457;
+    second.option_hash = "broker-order-123457";
+    const auto written = db.upsert_batch({closed, second});
+    if (!written.ok()) {
+        std::cerr << "No snapshots committed: " << written.message << '\n';
         return 1;
     }
 
-    std::cout << "Updated state to WIN, profit: " << close_write.record.profit << std::endl;
+    optionx::TradeRecordQuery page;
+    page.selection.stop_ms = open_timestamp + 1;
+    page.selection.start_ms = page.selection.stop_ms - 7LL * 86400000;
+    page.selection.filter.signal_ids = {request.signal_id};
+    page.selection.filter.trade_currencies = {optionx::CurrencyType::USD};
+    page.selection.filter.excluded_symbols = {"BTCUSD"};
+    page.limit = 20;
+    page.ascending = false;
+    const auto listed = db.find_records(page);
+    if (!listed.ok()) {
+        std::cerr << "Cannot read history: " << listed.message << '\n';
+        return 1;
+    }
+    std::cout << "Weekly page: " << listed.records.size() << '\n';
+
+    std::cout << "Updated state to WIN, profit: " << written.records.front().profit << std::endl;
 
     // Reads are available both synchronously and through the buffered callback
     // path used by event-loop integrations.
-    auto records_at_open_ms = db.find_by_timestamp(open_timestamp);
-    std::cout << "Records at open millisecond: " << records_at_open_ms.records.size() << std::endl;
+    const auto at_placement = db.find_by_timestamp(open_record.place_date);
+    if (!at_placement.ok()) return 1;
+    std::cout << "Records at placement millisecond: " << at_placement.records.size() << std::endl;
 
-    auto records_in_range = db.find_range(open_timestamp - 1000, open_timestamp + 61000);
-    std::cout << "Records in range: " << records_in_range.records.size() << std::endl;
+    // The closed-range convenience call works with both history revisions.
+    const auto week_start_ms = open_timestamp + 1 - 7LL * 86400000;
+    auto history = db.find_range(week_start_ms, open_timestamp);
+    if (!history.ok()) {
+        std::cerr << "History read failed: " << history.message << '\n';
+        return 1;
+    }
+    std::cout << "Records this week: " << history.records.size() << '\n';
+    const auto stats = optionx::storage::TradeStatsCalculator::calc(history.records);
+    for (const auto& entry : stats->by_symbol) {
+        std::cout << entry.first << " win rate: " << entry.second.winrate << '\n';
+    }
 
     bool callback_called = false;
-    db.enqueue_find_by_trade_id(request.trade_id, [&](optionx::storage::TradeRecordDBReadResult result) {
+    const auto queued = db.enqueue_find_by_trade_id(request.trade_id, [&](optionx::storage::TradeRecordDBReadResult result) {
         callback_called = true;
         if (result.ok()) {
             std::cout << "Buffered read callback, trade_id: " << result.record.trade_id << std::endl;
         }
     });
+    if (queued != optionx::storage::TradeRecordDBStatus::SUCCESS) return 1;
     db.process();
     std::cout << "Buffered callback delivered: " << (callback_called ? "yes" : "no") << std::endl;
 
