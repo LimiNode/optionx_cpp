@@ -27,6 +27,7 @@
 #include "TradeRecordDB/TradeRecordStatusFixer.hpp"
 #include "TradeRecordDB/TradeStatsCalculator.hpp"
 #include "TradeRecordDB/TradeMetaStatsCalculator.hpp"
+#include "TradeRecordDB/TradeStatsCalculator.ipp"
 
 #if defined(_WIN32) || defined(_WIN64)
 
@@ -141,6 +142,10 @@ namespace optionx::storage {
         /// \param query Query parameters including time range, field selection, filter, and pagination.
         /// \return List result sorted according to query.ascending.
         TradeRecordDBListResult find_records(const optionx::TradeRecordQuery& query) const;
+
+        /// \brief Summarizes an unpaged snapshot using the requested metrics and dimensions.
+        /// \return A complete report or an error; user conversions run outside MDBX.
+        TradeRecordDBStatsResult get_stats(const TradeStatsQuery& query) const;
 
         // Identity and individual snapshots
 

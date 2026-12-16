@@ -198,6 +198,35 @@ namespace optionx::storage {
         }
     }
 
+    inline TradeRecordDBStatsResult TradeRecordDB::get_stats(const TradeStatsQuery& query) const {
+        if (!query.valid()) return {TradeRecordDBStatus::INVALID_ARGUMENT, {}, "Invalid statistics query"};
+        try {
+            std::unique_lock<std::mutex> lock(m_db_mutex);
+            if (!is_open_no_lock()) return {TradeRecordDBStatus::NOT_OPEN, {}, "TradeRecordDB is not open"};
+            auto stats = TradeStatsCalculator::calculate(query, [&](auto&& accept) {
+                // Arbitrary converters may re-enter this DB. Freeze only their input
+                // rows; ordinary queries stream into the calculator under one snapshot.
+                const bool external = query.needs_valuation() &&
+                    (query.config.convert || query.config.convert_currency);
+                std::vector<TradeRecord> deferred;
+                visit_selected_no_lock(query.selection, [&](std::uint64_t, const TradeRecord& rec) {
+                    if (external) deferred.push_back(rec);
+                    else accept(rec);
+                    return true;
+                });
+                lock.unlock();
+                for (const auto& rec : deferred) accept(rec);
+            });
+            return {TradeRecordDBStatus::SUCCESS, std::move(stats), {}};
+        } catch (const std::invalid_argument& ex) {
+            return {TradeRecordDBStatus::INVALID_ARGUMENT, {}, ex.what()};
+        } catch (const std::exception& ex) {
+            return {TradeRecordDBStatus::DB_ERROR, {}, ex.what()};
+        } catch (...) {
+            return {TradeRecordDBStatus::DB_ERROR, {}, "Statistics converter failed"};
+        }
+    }
+
     inline std::vector<optionx::TradeRecord> TradeRecordDB::find_records_vector(const optionx::TradeRecordQuery& query) const {
         auto result = find_records(query);
         if (!result.ok()) {
@@ -693,11 +722,7 @@ namespace optionx::storage {
         // A projected view uses one snapshot for both the anchor and the result.
         std::int64_t stale_border = 0;
         if (selection.fix_stale_status) {
-            auto population = selection;
-            population.filter.trade_states.clear();
-            population.filter.excluded_trade_states.clear();
-            population.filter.only_terminal = false;
-            population.filter.only_non_terminal = false;
+            const auto population = TradeRecordStatusFixer::population(selection);
             std::int64_t latest = 0;
             m_records->for_each_range(first, last, [&](std::uint64_t, const TradeRecord& rec) {
                 if (is_terminal_trade_state(rec.trade_state) && rec.close_date > latest &&
@@ -706,8 +731,7 @@ namespace optionx::storage {
                 }
                 return true;
             }, txn);
-            const auto max_wait = (std::numeric_limits<std::int64_t>::max)() / 1000;
-            stale_border = latest - (std::min)(selection.wait_status_sec, max_wait) * 1000;
+            stale_border = TradeRecordStatusFixer::border(selection, latest);
         }
 
         m_records->for_each_range(first, last, [&](std::uint64_t key, const TradeRecord& rec) {

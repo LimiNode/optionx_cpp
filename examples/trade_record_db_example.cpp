@@ -102,6 +102,20 @@ int main() {
     }
     std::cout << "Weekly page: " << listed.records.size() << '\n';
 
+    // Reuse the week and predicates, not the page limit or order.
+    optionx::TradeStatsQuery query;
+    query.selection = page.selection;
+    query.group_by = {optionx::TradeStatsGroup::SYMBOL, optionx::TradeStatsGroup::SIGNAL_NAME};
+    const auto report = db.get_stats(query);
+    if (!report.ok()) {
+        std::cerr << "Statistics failed: " << report.message << '\n';
+        return 1;
+    }
+    for (const auto& entry : report.stats.by_symbol) {
+        std::cout << entry.first << " weekly net: " << entry.second.total_profit
+                  << ", win rate: " << entry.second.winrate << '\n';
+    }
+
     std::cout << "Updated state to WIN, profit: " << written.records.front().profit << std::endl;
 
     // Reads are available both synchronously and through the buffered callback
