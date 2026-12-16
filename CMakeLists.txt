@@ -165,6 +165,11 @@ target_include_directories(optionx_cpp INTERFACE
 
 target_compile_features(optionx_cpp INTERFACE cxx_std_17)
 target_compile_definitions(optionx_cpp INTERFACE ${OPTIONX_COMPILE_DEFINITIONS})
+if(MSVC)
+    # Header dependencies select their C++17 API via __cplusplus. Directory
+    # options above do not reach consumers declared by the parent project.
+    target_compile_options(optionx_cpp INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>")
+endif()
 
 if(OPTIONX_BUILD_DEPS)
     set(OPTIONX_DEPS_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
