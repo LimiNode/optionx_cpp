@@ -6,7 +6,7 @@ int main() {
     using namespace optionx;
     using namespace optionx::platforms;
     SimulatorPolicy policy;
-    policy.defaults.payout_ppm = 750000;
+    policy.defaults.payout = 0.75;
     policy.defaults.min_stake_minor = 1;
     policy.defaults.max_stake_minor = 10000;
     policy.symbols["EURUSD"] = {};
