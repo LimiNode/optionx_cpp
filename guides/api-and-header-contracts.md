@@ -653,7 +653,16 @@ classic options это фиксированное `TradeRequest::expiry_time`, �
 `open_date`, поэтому обычно становится известным после открытия как
 `open_date + duration`.
 
-Trade statistics ordering:
+Trade statistics ([queries, valuation and migration](history-statistics.md)):
+
+- `TradeRecordDB::get_stats(query)` takes a `TradeStatsQuery`. Share
+  `selection` with `find_records`, never the page offset or limit. Check
+  `ok()` before reading `stats`. Independent groups are not a cross join.
+  The default is counts and profit without charts or time arrays.
+- `TradeStatsCalculator::summarize(rows, query)` is the standalone
+  equivalent. `calc(rows, config, selection)` retains full reports, as does
+  `TradeMetaStatsCalculator::calc` per group. Calendar fields are vectors:
+  request their dimension before indexing them in compact reports.
 
 - `include_non_terminal` includes pending rows in counts and the result-rate
   denominator only. `include_errors` independently includes failed/cancelled
@@ -666,6 +675,9 @@ Trade statistics ordering:
 - Realized monetary curves are event-based. Synthetic equity/profit aggregates
   `profit` by result timestamp, and sweep-line free-funds aggregates all
   open/close deltas with the same timestamp before drawdown is updated.
+  A close without a recorded open has no stake to release. New portfolio
+  capital raises the baseline and the peak. Tied snapshots of one account
+  take the last decision using the outcome tie breakers below.
 - `TradeSeriesStats` uses a separate outcome event stream. Series are ordered
   by result timestamp (`close_date`, then `open_date`, then automatic fallback).
   If several outcomes have the same result timestamp, their tie breaker is the

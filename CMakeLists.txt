@@ -1223,7 +1223,9 @@ if(OPTIONX_BUILD_TESTS)
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             target_sources(${test_name} PRIVATE tests/simulator/simulator_core_consumer_companion.cc)
         endif()
-        if(test_name STREQUAL "trading_system_batch3_consumer_test")
+        if(test_name STREQUAL "trading_system_batch3_consumer_test" OR
+           test_name STREQUAL "trade_history_consumer_test" OR
+           test_name STREQUAL "trade_record_stats_test")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
         endif()

@@ -1,3 +1,5 @@
+#include <optionx_cpp/storages.hpp>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -7,8 +9,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-#include <optionx_cpp/storages.hpp>
 
 namespace {
 
@@ -453,9 +453,9 @@ TEST(TradeStatsCalculatorTest, MixedMoneyRequiresExplicitConversionOfSelectedRes
     eur.currency = Currency::EUR;
     optionx::TradeStatsConfig cfg;
     EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
-    cfg.filter.trade_currencies = {Currency::EUR};
-    EXPECT_DOUBLE_EQ(TradeStatsCalculator::calc({usd, eur}, cfg)->total_profit, 8.0);
-    cfg.filter.trade_currencies.clear();
+    optionx::TradeRecordSelection selection;
+    selection.filter.trade_currencies = {Currency::EUR};
+    EXPECT_DOUBLE_EQ(TradeStatsCalculator::calc({usd, eur}, cfg, selection)->total_profit, 8.0);
     cfg.currency_matrix.base_currency = Currency::USD;
     EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
     for (double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
@@ -499,7 +499,6 @@ TEST(TradeStatsCalculatorTest, ComputesBySymbolAndHour) {
     records.push_back(make_win_record(2, 7200000, 10.0, -10.0, "GBPUSD", optionx::TradeState::LOSS));
 
     optionx::TradeStatsConfig cfg;
-    cfg.time_zone = optionx::TradeTimeZone::utc();
     cfg.include_non_terminal = false;
     auto stats_ptr = TradeStatsCalculator::calc(records, cfg);
     auto& stats = *stats_ptr;
@@ -521,14 +520,16 @@ TEST(TradeStatsCalculatorTest, NamedZoneUsesDstForLocalHourBuckets) {
         optionx::TradeState::WIN));
 
     optionx::TradeStatsConfig named_cfg;
-    named_cfg.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
+    optionx::TradeRecordSelection named_cfg_selection;
+    named_cfg_selection.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
     named_cfg.include_non_terminal = false;
-    const auto named_stats = TradeStatsCalculator::calc(records, named_cfg);
+    const auto named_stats = TradeStatsCalculator::calc(records, named_cfg, named_cfg_selection);
 
     optionx::TradeStatsConfig fixed_cfg;
-    fixed_cfg.time_zone = optionx::TradeTimeZone::fixed_offset(time_shield::SEC_PER_HOUR);
+    optionx::TradeRecordSelection fixed_cfg_selection;
+    fixed_cfg_selection.time_zone = optionx::TradeTimeZone::fixed_offset(time_shield::SEC_PER_HOUR);
     fixed_cfg.include_non_terminal = false;
-    const auto fixed_stats = TradeStatsCalculator::calc(records, fixed_cfg);
+    const auto fixed_stats = TradeStatsCalculator::calc(records, fixed_cfg, fixed_cfg_selection);
 
     EXPECT_EQ(named_stats->by_hour[14].wins, 1u);
     EXPECT_EQ(named_stats->by_hour[13].wins, 0u);
@@ -554,9 +555,10 @@ TEST(TradeStatsCalculatorTest, RepeatedDstHourUsesDistinctHourlyProfitBuckets) {
         optionx::TradeState::WIN));
 
     optionx::TradeStatsConfig cfg;
-    cfg.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
+    optionx::TradeRecordSelection cfg_selection;
+    cfg_selection.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
     cfg.include_non_terminal = false;
-    const auto stats = TradeStatsCalculator::calc(records, cfg);
+    const auto stats = TradeStatsCalculator::calc(records, cfg, cfg_selection);
 
     ASSERT_EQ(stats->hourly_profit.x_time.size(), 2u);
     EXPECT_EQ(
@@ -747,8 +749,9 @@ TEST(TradeStatsCalculatorTest, OutcomeSeriesSelectionFiltersEventStream) {
 
     optionx::TradeStatsConfig cfg;
     cfg.include_non_terminal = false;
-    cfg.selection = optionx::TradeStatsSelection::LAST_IN_GROUP;
-    auto stats_ptr = TradeStatsCalculator::calc(records, cfg);
+    optionx::TradeRecordSelection selection;
+    selection.filter.only_last_in_group = true;
+    auto stats_ptr = TradeStatsCalculator::calc(records, cfg, selection);
 
     expect_series(stats_ptr->series, 1u, 1u, 1u, 1u, 1u, 1u, 1u, true);
 }
@@ -954,9 +957,10 @@ TEST(TradeStatsCalculatorTest, SelectionAppliesToMonetaryStats) {
     records.push_back(make_win_record(2, 2000, 100.0, 80.0, "EURUSD", optionx::TradeState::WIN));
 
     optionx::TradeStatsConfig cfg;
-    cfg.selection = optionx::TradeStatsSelection::FIRST_MM_STEP;
+    optionx::TradeRecordSelection selection;
+    selection.filter.only_first_mm_step = true;
     cfg.include_non_terminal = false;
-    auto stats_ptr = TradeStatsCalculator::calc(records, cfg);
+    auto stats_ptr = TradeStatsCalculator::calc(records, cfg, selection);
     auto& stats = *stats_ptr;
 
     EXPECT_EQ(stats.total.trades, 1u);
@@ -982,6 +986,365 @@ TEST(TradeMetaStatsCalculatorTest, CollectsUniqueSymbols) {
     EXPECT_EQ(meta.symbols.size(), 2u);
     EXPECT_EQ(meta.symbol_stats.size(), 2u);
 }
+
+namespace {
+
+using Metric = optionx::TradeMetric;
+using Axis = optionx::TradeStatsGroup;
+using State = optionx::TradeState;
+using Currency = optionx::CurrencyType;
+using StatsQuery = optionx::TradeStatsQuery;
+
+TEST(TradeStatsQueryTest, IndependentAxesIgnorePageSizeAndDoNotInflateCounts) {
+    TradeRecordDB db(make_config("stats_axes"));
+    auto first = make_win_record(1, 3600000, 10.0, 8.0);
+    first.signal_id = 44;
+    auto second = make_win_record(2, 7200000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    second.signal_id = 44;
+    second.account_id = 7002;
+    second.signal_name = "second";
+    second.set_last_in_group(true);
+    auto third = make_win_record(3, 10800000, 10.0, 9.0);
+    third.signal_id = 45;
+    ASSERT_TRUE(db.upsert_batch({first, second, third}).ok());
+    TradeRecordQuery page;
+    page.selection.filter.signal_ids = {44};
+    page.limit = 1;
+    page.offset = 1;
+    ASSERT_EQ(db.find_records(page).records.size(), 1u);
+
+    StatsQuery q;
+    q.selection = page.selection;
+    q.group_by = {Axis::SYMBOL, Axis::ACCOUNT_TYPE, Axis::ACCOUNT_ID, Axis::HOUR,
+                  Axis::SIGNAL_ID, Axis::SIGNAL_NAME, Axis::HOUR, Axis::SYMBOL};
+    const auto result = db.get_stats(q);
+    ASSERT_TRUE(result.ok()) << result.message;
+    const auto& s = result.stats;
+    EXPECT_EQ(s.total.trades, 2u);
+    EXPECT_DOUBLE_EQ(s.total.winrate, 0.5);
+    EXPECT_DOUBLE_EQ(s.total_profit, -2.0);
+    EXPECT_DOUBLE_EQ(s.average_profit, -1.0);
+    EXPECT_DOUBLE_EQ(s.total_volume, 20.0);
+    EXPECT_EQ(s.by_symbol.size(), 2u);
+    EXPECT_EQ(s.by_signal.size(), 2u);
+    EXPECT_EQ(s.by_signal_id.size(), 1u);
+    EXPECT_EQ(s.by_signal_id.at(44).trades, 2u);
+    EXPECT_EQ(s.by_account_type.size(), 1u);
+    EXPECT_EQ(s.by_account_id.size(), 2u);
+    EXPECT_DOUBLE_EQ(s.by_symbol.at("GBPUSD").total_profit, -10.0);
+    EXPECT_EQ(s.by_symbol.at("EURUSD").wins, 1u);
+    ASSERT_EQ(s.by_hour.size(), 24u);
+    EXPECT_EQ(s.by_hour[1].wins, 1u);
+    EXPECT_EQ(s.by_hour[2].losses, 1u);
+    EXPECT_TRUE(s.by_sec.empty());
+    EXPECT_TRUE(s.by_min.empty());
+    EXPECT_TRUE(s.by_platform.empty());
+    EXPECT_TRUE(s.equity_curve.x_time.empty());
+    EXPECT_TRUE(s.free_funds_curve.x_time.empty());
+    EXPECT_TRUE(s.hourly_profit.x_time.empty());
+    EXPECT_EQ(s.series.total_win_series, 0u);
+    EXPECT_LT(sizeof(optionx::TradeStats), 4096u);
+
+    q.selection.filter.excluded_symbols = {"GBPUSD"};
+    const auto one = db.get_stats(q);
+    ASSERT_TRUE(one.ok());
+    EXPECT_EQ(one.stats.total.trades, 1u);
+    EXPECT_DOUBLE_EQ(one.stats.total_profit, 8.0);
+    EXPECT_EQ(one.stats.by_symbol.count("GBPUSD"), 0u);
+
+    page.offset = 0;
+    page.selection.filter.only_last_in_group = true;
+    q.selection = page.selection;
+    const auto last = db.find_records(page);
+    ASSERT_TRUE(last.ok());
+    ASSERT_EQ(last.records.size(), 1u);
+    EXPECT_EQ(last.records.front().unique_id, second.unique_id);
+    const auto final_group = db.get_stats(q);
+    ASSERT_TRUE(final_group.ok());
+    EXPECT_EQ(final_group.stats.total.trades, 1u);
+    EXPECT_DOUBLE_EQ(final_group.stats.total_profit, -10.0);
+}
+
+TEST(TradeStatsQueryTest, EmptyIsNotErrorAndInvalidRequestsReturnNoPartialResults) {
+    TradeRecordDB db(make_config("stats_empty"));
+    StatsQuery q;
+    auto result = db.get_stats(q);
+    ASSERT_TRUE(result.ok());
+    EXPECT_EQ(result.stats.total.trades, 0u);
+    ASSERT_TRUE(db.upsert(make_win_record(1, 123000)).ok());
+    q.selection.start_ms = 9;
+    q.selection.stop_ms = 4;
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.selection = {};
+    q.metrics.clear();
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.metrics = {static_cast<Metric>(255)};
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.metrics = {Metric::WINRATE};
+    q.group_by = {static_cast<Axis>(255)};
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.group_by.clear();
+    db.shutdown();
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::NOT_OPEN);
+}
+
+TEST(TradeStatsQueryTest, CountsAndSeriesDoNotRequireFxButMoneyDoes) {
+    TradeRecordDB db(make_config("stats_currency"));
+    auto usd = make_win_record(1, 3600000, 10.0, 8.0);
+    auto eur = make_win_record(2, 3700000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    eur.currency = Currency::EUR;
+    ASSERT_TRUE(db.upsert_batch({usd, eur}).ok());
+    StatsQuery q;
+    q.group_by = {Axis::TRADE_CURRENCY, Axis::SYMBOL};
+    const auto failed = db.get_stats(q);
+    EXPECT_EQ(failed.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    EXPECT_FALSE(failed.message.empty());
+    EXPECT_EQ(failed.stats.total.trades, 0u);
+    EXPECT_TRUE(failed.stats.by_symbol.empty());
+    q.metrics = {Metric::WINRATE, Metric::SERIES};
+    const auto counts = db.get_stats(q);
+    ASSERT_TRUE(counts.ok());
+    EXPECT_EQ(counts.stats.by_currency.size(), 2u);
+    EXPECT_DOUBLE_EQ(counts.stats.total.winrate, 0.5);
+    EXPECT_DOUBLE_EQ(counts.stats.total_profit, 0.0);
+    EXPECT_EQ(counts.stats.series.max_loss_series, 1u);
+    q.metrics = {Metric::PROFIT};
+    q.config.currency_matrix.base_currency = Currency::USD;
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.config.currency_matrix.set_rate(Currency::EUR, Currency::USD, 1.5);
+    const auto valued = db.get_stats(q);
+    ASSERT_TRUE(valued.ok());
+    EXPECT_DOUBLE_EQ(valued.stats.total_profit, -7.0);
+    EXPECT_DOUBLE_EQ(valued.stats.by_currency.at(Currency::EUR).total_profit, -15.0);
+    EXPECT_DOUBLE_EQ(valued.stats.by_symbol.at("GBPUSD").total_profit, -15.0);
+    EXPECT_DOUBLE_EQ(valued.stats.total_volume, 25.0);
+    q.config.currency_matrix.set_rate(Currency::EUR, Currency::USD, -1);
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.selection.filter.excluded_trade_currencies = {Currency::EUR};
+    EXPECT_DOUBLE_EQ(db.get_stats(q).stats.total_profit, 8.0);
+}
+
+TEST(TradeStatsQueryTest, ExternalConversionUsesFrozenRowsOutsideDbLock) {
+    TradeRecordDB db(make_config("stats_callback"));
+    ASSERT_TRUE(db.upsert(make_win_record(1, 3600000, 10.0, 8.0)).ok());
+    StatsQuery q;
+    unsigned calls = 0;
+    q.config.convert = [&](double value, Currency) {
+        if (calls++ == 0) {
+            EXPECT_EQ(db.count(), 1u);
+            EXPECT_TRUE(db.upsert(make_win_record(2, 7200000)).ok());
+        }
+        return value * 2;
+    };
+    q.metrics = {Metric::WINRATE};
+    EXPECT_EQ(db.get_stats(q).stats.total.trades, 1u);
+    EXPECT_EQ(calls, 0u);
+    q.metrics = {Metric::PROFIT};
+    const auto converted = db.get_stats(q);
+    ASSERT_TRUE(converted.ok()) << converted.message;
+    EXPECT_EQ(calls, 2u);
+    EXPECT_EQ(db.count(), 2u);
+    EXPECT_EQ(converted.stats.total.trades, 1u);
+    EXPECT_DOUBLE_EQ(converted.stats.total_profit, 16.0);
+    q.config.convert = [](double, Currency) -> double { throw std::runtime_error("No valuation"); };
+    EXPECT_FALSE(db.get_stats(q).ok());
+    q.config.convert = [](double, Currency) { return std::numeric_limits<double>::quiet_NaN(); };
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+}
+
+TEST(TradeStatsQueryTest, SharedProjectionHonorsExclusionsAndPendingPolicy) {
+    TradeRecordDB db(make_config("stats_stale"));
+    auto pending = make_win_record(1, 100000, 10.0, 7.0, "EURUSD", State::IN_PROGRESS);
+    auto later = make_win_record(2, 765000, 10.0, -10.0, "EURUSD", State::LOSS);
+    ASSERT_TRUE(db.upsert_batch({pending, later}).ok());
+    StatsQuery q;
+    q.selection.filter.excluded_trade_states = {State::LOSS};
+    q.config.include_non_terminal = true;
+    q.config.include_errors = true;
+    auto raw = db.get_stats(q);
+    ASSERT_TRUE(raw.ok());
+    EXPECT_EQ(raw.stats.total.trades, 1u);
+    EXPECT_EQ(raw.stats.total.errors, 0u);
+    q.selection.fix_stale_status = true;
+    q.selection.filter.trade_states = {State::CHECK_ERROR};
+    auto projected = db.get_stats(q);
+    ASSERT_TRUE(projected.ok());
+    EXPECT_EQ(projected.stats.total.errors, 1u);
+    EXPECT_DOUBLE_EQ(projected.stats.total_profit, 0.0);
+    const auto standalone = TradeStatsCalculator::summarize({pending, later}, q);
+    EXPECT_EQ(standalone.total.errors, projected.stats.total.errors);
+    q.config.include_errors = false;
+    EXPECT_EQ(db.get_stats(q).stats.total.trades, 0u);
+    EXPECT_EQ(db.find_by_uid(1).record.trade_state, State::IN_PROGRESS);
+}
+
+TEST(TradeStatsQueryTest, UnboundedCloseAxisAndDstUseSelectedClockWithoutChangingCashTime) {
+    TradeRecordDB db(make_config("stats_dst"));
+    const auto start = time_shield::to_timestamp_ms(2026, 10, 25, 0, 0, 0);
+    auto a = make_win_record(1, start - 3 * 86400000LL, 10.0, 8.0);
+    auto b = make_win_record(2, a.place_date + 1000, 10.0, -10.0, "EURUSD", State::LOSS);
+    a.close_date = start + 1800000;
+    b.close_date = start + 5400000;
+    ASSERT_TRUE(db.upsert_batch({a, b}).ok());
+    StatsQuery q;
+    q.selection.start_ms = start;
+    q.selection.stop_ms = start + 7200000;
+    q.selection.time_field = TradeRecordTimeField::CLOSE_DATE;
+    q.selection.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
+    q.selection.filter.hours = {2};
+    q.metrics = {Metric::PROFIT, Metric::PROFIT_PERIODS};
+    q.group_by = {Axis::HOUR, Axis::WEEKDAY, Axis::MONTH, Axis::MONTH_DAY, Axis::SECOND,
+                  Axis::MINUTE_OF_DAY, Axis::SECOND_OF_DAY};
+    const auto r = db.get_stats(q);
+    ASSERT_TRUE(r.ok()) << r.message;
+    EXPECT_EQ(r.stats.total.trades, 2u);
+    EXPECT_EQ(r.stats.by_hour.at(2).trades, 2u);
+    EXPECT_EQ(r.stats.by_weekday.at(0).trades, 2u);
+    EXPECT_EQ(r.stats.by_month_day.at(24).trades, 2u);
+    EXPECT_EQ(r.stats.by_month.at(9).trades, 2u);
+    EXPECT_EQ(r.stats.by_min.at(150).trades, 2u);
+    EXPECT_EQ(r.stats.by_sec.at(9000).trades, 2u);
+    EXPECT_EQ(r.stats.by_second.at(0).trades, 2u);
+    EXPECT_EQ(r.stats.hourly_profit.x_time, (std::vector<std::int64_t>{start, start + 3600000}));
+    EXPECT_EQ(r.stats.hourly_profit.y_value, (std::vector<double>{8.0, -10.0}));
+    const auto s = TradeStatsCalculator::summarize({b, a}, q);
+    EXPECT_EQ(s.hourly_profit.x_time, r.stats.hourly_profit.x_time);
+    EXPECT_DOUBLE_EQ(s.by_hour[2].total_profit, -2.0);
+    q.selection.time_field = TradeRecordTimeField::PLACE_DATE;
+    EXPECT_EQ(db.get_stats(q).stats.total.trades, 0u);
+}
+
+TEST(TradeStatsQueryTest, CoincidentCashFlowsAndOrderedStreaksMatchFullCalculator) {
+    TradeRecordDB db(make_config("stats_ties"));
+    auto a = make_win_record(1, 1000, 10.0, 8.0);
+    auto b = make_win_record(2, 1000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    auto c = make_win_record(3, 4000, 10.0, 8.0);
+    a.trade_id = 1;
+    b.trade_id = (optionx::TradeId{1} << 32) + 2;
+    c.trade_id = 3;
+    a.close_date = b.close_date = 4000;
+    c.close_date = 6000;
+    const std::vector<TradeRecord> rows{b, c, a};
+    ASSERT_TRUE(db.upsert_batch(rows).ok());
+    StatsQuery q;
+    q.config.start_balance = 100;
+    q.metrics = {Metric::PROFIT, Metric::EQUITY_CURVE, Metric::DRAWDOWN,
+                 Metric::FREE_FUNDS, Metric::SERIES};
+    q.group_by = {Axis::MM_STEP, Axis::DURATION, Axis::PING, Axis::PLATFORM_TYPE};
+    const auto r = db.get_stats(q);
+    ASSERT_TRUE(r.ok()) << r.message;
+    const auto full = TradeStatsCalculator::calc(rows, q.config, q.selection);
+    EXPECT_EQ(r.stats.equity_curve.y_value, (std::vector<double>{98.0, 106.0}));
+    EXPECT_EQ(r.stats.free_funds_curve.y_value, (std::vector<double>{80.0, 88.0, 106.0}));
+    EXPECT_EQ(r.stats.free_funds_curve.y_value, full->free_funds_curve.y_value);
+    EXPECT_EQ(r.stats.profit_curve.y_value, full->profit_curve.y_value);
+    EXPECT_DOUBLE_EQ(r.stats.max_absolute_drawdown, 2.0);
+    EXPECT_DOUBLE_EQ(r.stats.max_absolute_drawdown_free, 20.0);
+    EXPECT_DOUBLE_EQ(r.stats.max_relative_drawdown, full->max_relative_drawdown);
+    EXPECT_EQ(r.stats.by_mm_step.at(1).trades, 2u);
+    EXPECT_EQ(r.stats.by_duration.at(60).trades, 3u);
+    EXPECT_EQ(r.stats.ping.by_ping_ms.at(15).trades, 3u);
+    EXPECT_EQ(r.stats.by_platform.at(a.platform_type).trades, 3u);
+    expect_series(r.stats.series, 1, 1, 2, 1, 1, 1, 1, true);
+    q.metrics = {Metric::DRAWDOWN};
+    const auto dd = db.get_stats(q);
+    ASSERT_TRUE(dd.ok());
+    EXPECT_DOUBLE_EQ(dd.stats.max_absolute_drawdown, 2.0);
+    EXPECT_TRUE(dd.stats.equity_curve.x_time.empty());
+    EXPECT_TRUE(dd.stats.free_funds_curve.x_time.empty());
+    EXPECT_EQ(dd.stats.series.max_win_series, 0u);
+}
+
+TEST(TradeStatsQueryTest, CloseOnlyRealizesProfitWithoutInventingStakeRelease) {
+    auto trade = make_win_record(1, 1000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    trade.open_date = 0;
+    StatsQuery q;
+    q.config.start_balance = 100;
+    q.metrics = {Metric::FREE_FUNDS};
+    const auto stats = TradeStatsCalculator::summarize({trade}, q);
+    EXPECT_EQ(stats.free_funds_curve.x_time, (std::vector<std::int64_t>{trade.close_date}));
+    EXPECT_EQ(stats.free_funds_curve.y_value, (std::vector<double>{90.0}));
+    EXPECT_DOUBLE_EQ(stats.max_absolute_drawdown_free, 10.0);
+}
+
+TEST(TradeStatsQueryTest, BalanceTiesUseDecisionThenFullIdNotCursorOrInputOrder) {
+    TradeRecordDB db(make_config("stats_balance_ties"));
+    auto a = make_win_record(1, 1000, 10.0, 8.0);
+    auto b = make_win_record(2, 1000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    a.trade_id = 2;
+    b.trade_id = (optionx::TradeId{1} << 32) + 1;
+    b.set_close_balance(998.0);
+    ASSERT_TRUE(db.upsert_batch({a, b}).ok());
+    StatsQuery q;
+    q.metrics = {Metric::EQUITY_CURVE, Metric::DRAWDOWN};
+    for (auto mode : {optionx::TradeStatsEquityMode::RECORD_BALANCE,
+                      optionx::TradeStatsEquityMode::PORTFOLIO_BALANCE}) {
+        q.config.equity_mode = mode;
+        const auto snapshot = db.get_stats(q);
+        ASSERT_TRUE(snapshot.ok()) << snapshot.message;
+        const auto standalone = TradeStatsCalculator::summarize({b, a}, q);
+        EXPECT_EQ(snapshot.stats.equity_curve.y_value, (std::vector<double>{998.0}));
+        EXPECT_EQ(standalone.equity_curve.y_value, snapshot.stats.equity_curve.y_value);
+        EXPECT_DOUBLE_EQ(snapshot.stats.max_absolute_drawdown, 2.0);
+        auto later = a;
+        later.place_date += 1;
+        const auto reordered = TradeStatsCalculator::summarize({later, b}, q);
+        EXPECT_EQ(reordered.equity_curve.y_value, (std::vector<double>{1008.0}));
+    }
+}
+
+TEST(TradeStatsQueryTest, SimultaneousPortfolioLossIncludesBothInitialBalances) {
+    auto a = make_win_record(1, 1000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    auto b = make_win_record(2, 1000, 10.0, -10.0, "EURUSD", State::LOSS);
+    b.account_id = a.account_id + 1;
+    StatsQuery q;
+    q.metrics = {Metric::EQUITY_CURVE, Metric::DRAWDOWN};
+    q.config.equity_mode = optionx::TradeStatsEquityMode::PORTFOLIO_BALANCE;
+    const auto stats = TradeStatsCalculator::summarize({a, b}, q);
+    EXPECT_EQ(stats.equity_curve.y_value, (std::vector<double>{1980.0}));
+    EXPECT_DOUBLE_EQ(stats.max_absolute_drawdown, 20.0);
+    EXPECT_DOUBLE_EQ(stats.max_relative_drawdown, 0.01);
+}
+
+TEST(TradeStatsQueryTest, PortfolioAndMetaMatchWithoutReplacingBaseFilters) {
+    TradeRecordDB db(make_config("stats_portfolio"));
+    auto usd = make_win_record(1, 1000, 10.0, 10.0);
+    auto rub = make_win_record(2, 2000, 1000.0, -900.0, "GBPUSD", State::LOSS);
+    rub.account_id = 2;
+    rub.currency = Currency::RUB;
+    rub.set_open_balance(90000);
+    rub.set_close_balance(89100);
+    auto ignored = make_win_record(3, 3600001);
+    const std::vector<TradeRecord> rows{usd, rub, ignored};
+    ASSERT_TRUE(db.upsert_batch(rows).ok());
+    StatsQuery q;
+    q.selection.filter.hours = {0};
+    q.config.equity_mode = optionx::TradeStatsEquityMode::PORTFOLIO_BALANCE;
+    q.config.currency_matrix.base_currency = Currency::USD;
+    q.config.currency_matrix.set_rate(Currency::RUB, Currency::USD, 0.01);
+    q.metrics = {Metric::PROFIT, Metric::EQUITY_CURVE, Metric::DRAWDOWN};
+    q.group_by = {Axis::SYMBOL, Axis::TRADE_CURRENCY, Axis::HOUR};
+    const auto result = db.get_stats(q);
+    ASSERT_TRUE(result.ok()) << result.message;
+    EXPECT_DOUBLE_EQ(result.stats.total_profit, 1.0);
+    EXPECT_EQ(result.stats.equity_curve.y_value, (std::vector<double>{1010, 1901}));
+    EXPECT_DOUBLE_EQ(result.stats.max_absolute_drawdown, 9.0);
+    EXPECT_DOUBLE_EQ(result.stats.max_relative_drawdown, 9.0 / 1910.0);
+    const auto meta = TradeMetaStatsCalculator::calc(rows, q.config, q.selection);
+    EXPECT_EQ(meta.hour_stats[1].total.trades, 0u);
+    EXPECT_DOUBLE_EQ(meta.hour_stats[0].total_profit, result.stats.by_hour.at(0).total_profit);
+    ASSERT_EQ(meta.symbols.size(), 2u);
+    for (std::size_t i = 0; i < meta.symbols.size(); ++i) {
+        const auto& bucket = result.stats.by_symbol.at(meta.symbols[i]);
+        EXPECT_EQ(meta.symbol_stats[i].total.trades, bucket.trades);
+        EXPECT_DOUBLE_EQ(meta.symbol_stats[i].total_profit, bucket.total_profit);
+    }
+    q.config.equity_mode = optionx::TradeStatsEquityMode::RECORD_BALANCE;
+    q.selection.filter.account_ids = {usd.account_id};
+    EXPECT_EQ(db.get_stats(q).stats.equity_curve.y_value, (std::vector<double>{1010}));
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);

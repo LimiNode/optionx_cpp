@@ -65,7 +65,7 @@ jobs:
       - name: Build and run trade history regressions
         run: |
           for test in trade_record_db_test trade_record_stats_test trade_record_storage_test \
-                      trade_id_test signal_record_db_test history_migration_test; do
+                      trade_id_test signal_record_db_test history_migration_test trade_history_consumer_test; do
             cmake --build build-linux --target "$test" -j2
             "./build-linux/$test" --gtest_brief=1
           done
