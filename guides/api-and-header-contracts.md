@@ -676,10 +676,10 @@ Trade statistics ordering:
 
 Trade ID and result merge contract:
 
-- `trade_id` is a 32-bit linear persistent identity. `0` means "not assigned".
-  `TradeRecordDB` stores this value in the low 32 bits of its composite key;
-  the high 32 bits store biased unix minutes. Do not convert the DB key itself
-  to a plain 64-bit trade sequence without a separate storage redesign.
+- `TradeId` is the full 64-bit physical identity. Only full zero means
+  "not assigned". The primary key retains biased Unix minutes and the low
+  32 bits; a different occupant is a conflict, not an update. Open v1
+  environments only with the [explicit history copier](history-migration.md).
 - `TradeRecord::apply_result_snapshot()` applies a normal TradeResult snapshot.
   It preserves request/account identity when the corresponding result fields
   are unspecified, but result-state fields are otherwise copied as-is.

@@ -21,6 +21,7 @@
 #include "utils/path_utils.hpp"       ///< Filesystem path manipulation helpers
 #include "utils/fixed_point.hpp"      ///< Fixed-point arithmetic for financial calculations
 #include "utils/time_utils.hpp"       ///< Time-related utilities, including timestamp retrieval.
+#include "data/trading/types.hpp"     ///< Physical trade identity
 #include "utils/trade_id.hpp"         ///< Unique trade identifier generator
 #include "utils/correlation_id.hpp"   ///< Unique correlation identifier generator
 #include "utils/log_redaction.hpp"    ///< Secret redaction helpers for diagnostics.

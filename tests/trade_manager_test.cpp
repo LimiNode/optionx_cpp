@@ -1516,10 +1516,11 @@ TEST_F(TradeManagerTestFixture, TradeIdProviderInitializesEmptyRequestId) {
     account_info->connect = true;
 
     TradeManagerTest trade_manager(bus, account_info);
-    trade_manager.on_trade_id() = [] { return std::uint32_t{777}; };
+    constexpr TradeId id = (TradeId{1} << 53) + 777;
+    trade_manager.on_trade_id() = [id] { return id; };
 
-    std::uint32_t callback_request_id = 0;
-    std::uint32_t callback_result_id = 0;
+    TradeId callback_request_id = 0;
+    TradeId callback_result_id = 0;
     auto trade_request = std::make_unique<TradeRequest>();
     trade_request->symbol = "EURUSD";
     trade_request->amount = 100.0;
@@ -1534,8 +1535,8 @@ TEST_F(TradeManagerTestFixture, TradeIdProviderInitializesEmptyRequestId) {
     ASSERT_TRUE(trade_manager.place_trade(std::move(trade_request)));
     trade_manager.shutdown();
 
-    EXPECT_EQ(callback_request_id, 777u);
-    EXPECT_EQ(callback_result_id, 777u);
+    EXPECT_EQ(callback_request_id, id);
+    EXPECT_EQ(callback_result_id, id);
 }
 
 TEST_F(TradeManagerTestFixture, TradeIdFallbackInitializesEmptyRequestId) {
@@ -1546,9 +1547,10 @@ TEST_F(TradeManagerTestFixture, TradeIdFallbackInitializesEmptyRequestId) {
     account_info->connect = true;
 
     TradeManagerTest trade_manager(bus, account_info);
+    trade_manager.on_trade_id() = [] { return TradeId{0}; };
 
-    std::uint32_t callback_request_id = 0;
-    std::uint32_t callback_result_id = 0;
+    TradeId callback_request_id = 0;
+    TradeId callback_result_id = 0;
     auto trade_request = std::make_unique<TradeRequest>();
     trade_request->symbol = "EURUSD";
     trade_request->amount = 100.0;

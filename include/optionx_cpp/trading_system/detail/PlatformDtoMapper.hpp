@@ -140,8 +140,7 @@ inline AccountType account_realm(const AccountIdentityRecord& account) noexcept 
 inline MappingError binding_error(
     const ExecutionOperationRecord& operation, const AccountIdentityRecord& account) {
     if (!operation.valid() || !account.valid()) return MappingError::INVALID_BINDING;
-    if (operation.trade_id > (std::numeric_limits<std::uint32_t>::max)() ||
-        operation.account_id > static_cast<std::uint64_t>(
+    if (operation.account_id > static_cast<std::uint64_t>(
             (std::numeric_limits<std::int64_t>::max)())) return MappingError::ID_OUT_OF_RANGE;
     if (operation.account_id != account.account_id ||
         operation.risk_scope_id != account.risk_scope_id ||
@@ -178,7 +177,7 @@ inline MappingResult<TradeRequest> map_request(
         return {MappingError::ACCOUNT_MISMATCH, std::nullopt};
     }
     const auto account_id = static_cast<std::int64_t>(operation.account_id);
-    const auto trade_id = static_cast<std::uint32_t>(operation.trade_id);
+    const auto trade_id = operation.trade_id;
     const auto& source = intent.request;
     if ((source.trade_id != 0 && source.trade_id != trade_id) ||
         (source.signal_id != 0 && source.signal_id != intent.origin_signal_id)) {

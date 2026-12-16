@@ -53,7 +53,7 @@ conversions are checked, including preservation of source/account identity.
 
 Negative tests: every state plus unknown numeric enum values; `live_state`
 differing from `trade_state`; empty-body parser fixture; missing/foreign IDs;
-uint32/int64 overflow; invalid amount/currency/precision; a check-error profit
+full-width physical IDs and signed account overflow; invalid amount/currency/precision; a check-error profit
 estimate; unsupported refund economics; duplicate observation equivalence.
 
 Acceptance: no broker calls or credentials, exhaustive mapping tests, existing

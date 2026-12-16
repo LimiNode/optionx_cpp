@@ -49,7 +49,7 @@ Consumers keep using the supported `platforms.hpp`, `trading_system.hpp`,
 
 | Current path / class | Existing guarantee | Integration use or concrete gap |
 | --- | --- | --- |
-| [BaseTradingApi](../include/optionx_cpp/platforms/common/BaseTradingApi.hpp) | `place_trade()` returns queue admission; `on_trade_result()` receives lifecycle updates; `on_trade_id()` supplies `uint32_t` IDs. | Reuse the facade. A Boolean return is not broker acceptance. |
+| [BaseTradingApi](../include/optionx_cpp/platforms/common/BaseTradingApi.hpp) | `place_trade()` returns queue admission; `on_trade_result()` receives lifecycle updates; `on_trade_id()` supplies `TradeId` (uint64) IDs. | Reuse the facade. A Boolean return is not broker acceptance. |
 | [BaseTradingPlatform](../include/optionx_cpp/platforms/common/BaseTradingPlatform.hpp) | `post_task(work, cancelled)` serializes owner-loop work; cancellation covers accepted work not yet executed; `run/process/shutdown` manage lifecycle. | Marshal platform access; do not call HTTP managers from the runtime thread. |
 | [IntradeBarPlatform](../include/optionx_cpp/platforms/IntradeBarPlatform.hpp) | `place_trade()` delegates to the execution component; `fetch_trade_result()` and history calls marshal through `post_task()`. | Keep its implementation unchanged; result lookup is separate from reopening. |
 | [TradeQueueManager](../include/optionx_cpp/components/BaseTradeExecutionComponent/TradeQueueManager.hpp) | Keeps nonzero preassigned IDs; invokes request callbacks and the platform callback with clones; manages the queue and state notifications. | Prefer one request-owned callback; preserve the host's global callback slot. Queue insertion alone is synchronized, not arbitrary account/preprocess access. |
@@ -59,7 +59,7 @@ Consumers keep using the supported `platforms.hpp`, `trading_system.hpp`,
 | [RequestManager](../include/optionx_cpp/platforms/IntradeBarPlatform/RequestManager.hpp) | Owns HTTP creation, rate limits and result-check retries. | Audit retry ownership, but do not change it in this batch. |
 | [AccountInfoUpdate](../include/optionx_cpp/data/account/AccountInfoUpdate.hpp), [TradingConditionUpdate](../include/optionx_cpp/data/account/TradingConditionUpdate.hpp) | Internal account correlation and scoped optional condition fields already exist. | Copy decision-relevant values in the platform loop; do not retain mutable provider internals. |
 | [AccountInfoHub](../include/optionx_cpp/components/AccountInfoHub.hpp), [TradingConditionHub](../include/optionx_cpp/components/TradingConditionHub.hpp) | Optional fan-out and replay over existing single callback slots. | Subscribe through a host-owned hub where present; do not steal its binding or assume replay implies freshness. |
-| [TradeRecordDB](../include/optionx_cpp/storages/TradeRecordDB.hpp), [TradeRecord](../include/optionx_cpp/data/trading/TradeRecord.hpp) | Persistent 32-bit trade IDs; physical snapshots; standalone transactions. | Reserve IDs before preparing the roster. Standalone writes are not part of `TradingSystemStorage`'s UOW. |
+| [TradeRecordDB](../include/optionx_cpp/storages/TradeRecordDB.hpp), [TradeRecord](../include/optionx_cpp/data/trading/TradeRecord.hpp) | Persistent 64-bit trade IDs; physical snapshots; standalone transactions. | Reserve IDs before preparing the roster. Standalone writes are not part of `TradingSystemStorage`'s UOW. |
 | [ExecutionRecoveryManager](../include/optionx_cpp/trading_system/ExecutionRecovery.hpp) | Durable preparation, revision checks, unknown handling and simulated recovery. | `submit()` / `reconcile()` currently take `SimulatedExecutionAdapter`; generic broker receipt application is not implemented. Do not claim a live adapter can already be passed to them. |
 | [TradingSystemStorage](../include/optionx_cpp/trading_system/TradingSystemStorage.hpp) | Atomic local facts, physical evidence, group completion, idempotency and versioned admission projection. | Reuse UOW transitions, never include an external broker call inside the transaction. |
 | `utils::TaskManager`, `utils::EventBus`, lifecycle stack | Existing dispatch and staged shutdown. | Reuse them for owner scheduling; any bounded observation mailbox belongs to runtime ownership, not a new generic scheduler. |
@@ -151,7 +151,7 @@ durable recovery rules for missing evidence instead.
 
 1. Allocate each physical `trade_id` before roster preparation through the
    existing persistent `TradeRecordDB` ID path. `TradeRequest`, `TradeResult`
-   and `TradeRecord` use `uint32_t`; durable physical IDs use `uint64_t`.
+   and `TradeRecord` use `TradeId`, matching durable `uint64_t` IDs.
    Reject out-of-range values, never truncate or reuse them. An unused allocated
    ID after a crash is an acceptable gap. Allocation has its own transaction and
    is not claimed to be atomic with preparation.
