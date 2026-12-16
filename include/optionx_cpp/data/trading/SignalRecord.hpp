@@ -67,7 +67,7 @@ namespace optionx {
         std::string metadata_json;                          ///< Future extension data.
 
         // Produced trades
-        std::vector<std::uint32_t> trade_ids;               ///< Persistent TradeRecord IDs produced by this signal.
+        std::vector<TradeId> trade_ids;               ///< Persistent TradeRecord IDs produced by this signal.
 
         /// \brief Returns true when signal_id contains a persistent identity.
         bool has_signal_id() const noexcept {
@@ -75,12 +75,12 @@ namespace optionx {
         }
 
         /// \brief Returns true when this signal already references the trade ID.
-        bool has_trade_id(std::uint32_t trade_id) const {
+        bool has_trade_id(TradeId trade_id) const {
             return std::find(trade_ids.begin(), trade_ids.end(), trade_id) != trade_ids.end();
         }
 
         /// \brief Adds a produced trade ID, ignoring zero and duplicates.
-        void add_trade_id(std::uint32_t trade_id) {
+        void add_trade_id(TradeId trade_id) {
             if (trade_id == 0 || has_trade_id(trade_id)) return;
             trade_ids.push_back(trade_id);
         }
@@ -160,7 +160,7 @@ namespace optionx {
                           mm_group_hash.size() + mm_group_name.size() +
                           mm_params_json.size() + decision_params_json.size() +
                           metadata_json.size() +
-                          trade_ids.size() * sizeof(std::uint32_t));
+                          trade_ids.size() * sizeof(TradeId));
 
             append_value(bytes, kBinaryMagic);
             append_value(bytes, kBinaryVersion);
@@ -209,7 +209,7 @@ namespace optionx {
             append_string(bytes, decision_params_json);
             append_string(bytes, metadata_json);
 
-            append_vector_u32(bytes, trade_ids);
+            append_trade_ids(bytes, trade_ids);
             return bytes;
         }
 
@@ -226,7 +226,7 @@ namespace optionx {
             }
 
             const auto version = reader.read<std::uint16_t>();
-            if (version != kBinaryVersion) {
+            if (version != 1 && version != kBinaryVersion) {
                 throw std::runtime_error("SignalRecord::from_bytes: unsupported version");
             }
 
@@ -275,7 +275,7 @@ namespace optionx {
             record.decision_params_json = reader.read_string();
             record.metadata_json = reader.read_string();
 
-            record.trade_ids = reader.read_vector_u32();
+            record.trade_ids = reader.read_trade_ids(version);
             reader.ensure_finished();
             return record;
         }
@@ -325,7 +325,7 @@ namespace optionx {
 
     private:
         static constexpr std::uint32_t kBinaryMagic = 0x5253584fU; // "OXSR" on little-endian hosts.
-        static constexpr std::uint16_t kBinaryVersion = 1;
+        static constexpr std::uint16_t kBinaryVersion = 2;
         static_assert(sizeof(double) == 8, "SignalRecord binary format requires 64-bit double");
         static_assert(std::numeric_limits<double>::is_iec559,
                       "SignalRecord binary format requires IEEE-754 double");
@@ -353,9 +353,9 @@ namespace optionx {
             bytes.insert(bytes.end(), value.begin(), value.end());
         }
 
-        static void append_vector_u32(
+        static void append_trade_ids(
                 std::vector<std::uint8_t>& bytes,
-                const std::vector<std::uint32_t>& values) {
+                const std::vector<TradeId>& values) {
             if (values.size() > (std::numeric_limits<std::uint32_t>::max)()) {
                 throw std::length_error("SignalRecord vector field is too large to serialize");
             }
@@ -399,16 +399,16 @@ namespace optionx {
                 return value;
             }
 
-            std::vector<std::uint32_t> read_vector_u32() {
+            std::vector<TradeId> read_trade_ids(std::uint16_t version) {
                 const auto length = read<std::uint32_t>();
-                if (length > remaining() / sizeof(std::uint32_t)) {
+                if (length > remaining() / (version == 1 ? sizeof(std::uint32_t) : sizeof(TradeId))) {
                     throw std::runtime_error("SignalRecord::from_bytes: corrupted vector length");
                 }
 
-                std::vector<std::uint32_t> values;
+                std::vector<TradeId> values;
                 values.reserve(length);
                 for (std::uint32_t i = 0; i < length; ++i) {
-                    values.push_back(read<std::uint32_t>());
+                    values.push_back(version == 1 ? read<std::uint32_t>() : read<TradeId>());
                 }
                 return values;
             }

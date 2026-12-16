@@ -180,7 +180,95 @@ TEST(TradeRecordDBTest, UpsertFindMigrateEraseClearAndCount) {
 
     EXPECT_EQ(db.clear(), TradeRecordDBStatus::SUCCESS);
     EXPECT_EQ(db.count(), 0u);
-    EXPECT_EQ(db.get_trade_id(), 1u);
+    EXPECT_EQ(db.get_trade_id(), 3u);
+}
+
+TEST(TradeRecordDBTest, FullIdsSurviveRestartAndLowZeroIsAnOrdinarySuffix) {
+    const auto config = make_config("trade_id_rollover");
+    constexpr optionx::TradeId high = optionx::TradeId{1} << 32;
+    auto rec = make_record(542, 1712345600100);
+    rec.trade_id = high - 2;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(rec).ok());
+        EXPECT_EQ(db.get_trade_id(), high - 1);
+    }
+    {
+        TradeRecordDB db(config);
+        rec.trade_id = db.get_trade_id();
+        ASSERT_EQ(rec.trade_id, high);
+        rec.unique_id = 543;
+        ASSERT_TRUE(db.write(rec).ok());
+        EXPECT_EQ(db.find_by_uid(543).record.trade_id, high);
+        EXPECT_EQ(db.find_by_trade_id(high).record.unique_id, 543);
+        EXPECT_EQ(db.find_by_trade_id(0).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        EXPECT_EQ(db.get_trade_id(), high + 1);
+    }
+    TradeRecordDB db(config);
+    EXPECT_EQ(db.count(), 2u);
+    EXPECT_EQ(db.find_by_trade_id(high).record.unique_id, 543);
+    EXPECT_EQ(db.get_trade_id(), high + 2);
+}
+
+TEST(TradeRecordDBTest, OccupiedSuffixRejectsInsertionAndMoveAtomically) {
+    const auto config = make_config("trade_id_collision");
+    const auto ts = 1712345600100LL;
+    auto first = make_record(400, ts, 1, "first");
+    first.trade_id = 17;
+    first.signal_id = 91;
+    auto second = make_record(401, ts, 2, "second");
+    second.trade_id = first.trade_id + (optionx::TradeId{1} << 32);
+    second.signal_id = first.signal_id;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(first).ok());
+        EXPECT_EQ(db.upsert(second).status, TradeRecordDBStatus::CONFLICT);
+        EXPECT_EQ(db.find_by_uid(401).status, TradeRecordDBStatus::NOT_FOUND);
+        EXPECT_EQ(db.find_by_trade_id(second.trade_id).status, TradeRecordDBStatus::NOT_FOUND);
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.get_trade_id(), 18u);
+
+        second.place_date += 60000;
+        ASSERT_TRUE(db.write(second).ok());
+        auto moved = second;
+        moved.place_date = ts;
+        moved.unique_id = 402;
+        EXPECT_EQ(db.write(moved).status, TradeRecordDBStatus::CONFLICT);
+    }
+    TradeRecordDB db(config);
+    EXPECT_EQ(db.count(), 2u);
+    EXPECT_EQ(db.find_by_trade_id(first.trade_id).record.unique_id, 400);
+    EXPECT_EQ(db.find_by_trade_id(second.trade_id).record.place_date, ts + 60000);
+    EXPECT_EQ(db.find_by_uid(400).record.trade_id, first.trade_id);
+    EXPECT_EQ(db.find_by_uid(401).record.trade_id, second.trade_id);
+    EXPECT_EQ(db.find_by_uid(402).status, TradeRecordDBStatus::NOT_FOUND);
+    EXPECT_EQ(db.get_trade_id(), second.trade_id + 1);
+    ASSERT_EQ(db.erase_by_trade_id(second.trade_id), TradeRecordDBStatus::SUCCESS);
+    ASSERT_EQ(db.clear(), TradeRecordDBStatus::SUCCESS);
+    EXPECT_EQ(db.get_trade_id(), second.trade_id + 2);
+}
+
+TEST(TradeRecordDBTest, ExhaustionPersistsWithoutRecyclingOrSignedTruncation) {
+    const auto config = make_config("trade_id_exhaustion");
+    constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
+    auto record = make_record(11, 1712345600100);
+    record.trade_id = last - 2;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(record).ok());
+        EXPECT_EQ(db.get_trade_uid(), 0);
+        EXPECT_EQ(db.get_trade_id(), last);
+        EXPECT_EQ(db.get_trade_id(), 0u);
+        ASSERT_EQ(db.clear(), TradeRecordDBStatus::SUCCESS);
+    }
+    TradeRecordDB db(config);
+    ASSERT_TRUE(db.is_open());
+    EXPECT_EQ(db.get_trade_id(), 0u);
+    EXPECT_FALSE(db.upsert(TradeRecord{}).ok());
+    record.trade_id = last;
+    ASSERT_TRUE(db.write(record).ok());
+    EXPECT_EQ(db.find_by_trade_id(last).record.unique_id, 11);
+    EXPECT_EQ(db.get_trade_id(), 0u);
 }
 
 TEST(TradeRecordDBTest, DefaultQueryReturnsAllModernRecords) {

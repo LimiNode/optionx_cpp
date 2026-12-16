@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <limits>
+#include <type_traits>
 #include <optionx_cpp/storages.hpp>
 
 namespace {
@@ -204,6 +206,30 @@ TEST(TradeRecordSerializationTest, RoundTripsCurrentBinaryFormat) {
     const auto restored = optionx::TradeRecord::from_bytes(bytes.data(), bytes.size());
 
     expect_same_trade_record_snapshot(restored, record);
+}
+
+TEST(TradeRecordSerializationTest, KeepsAllBitsInJsonAndBinaryCarriers) {
+    constexpr auto id = (std::numeric_limits<optionx::TradeId>::max)();
+    const auto round_trip = [](const auto& value) {
+        using Dto = std::decay_t<decltype(value)>;
+        return nlohmann::json::parse(nlohmann::json(value).dump()).get<Dto>();
+    };
+    optionx::TradeRequest request;
+    request.trade_id = id;
+    EXPECT_EQ(round_trip(request).trade_id, id);
+    const auto result = request.create_trade_result_unique();
+    EXPECT_EQ(round_trip(*result).trade_id, id);
+    optionx::TradeResultQuery query;
+    query.trade_id = id;
+    EXPECT_EQ(round_trip(query).trade_id, id);
+    optionx::SignalRecord signal;
+    signal.add_trade_id(id);
+    EXPECT_EQ(round_trip(signal).trade_ids, signal.trade_ids);
+    auto record = make_record();
+    record.trade_id = id;
+    const auto bytes = record.to_bytes();
+    expect_same_trade_record_snapshot(
+        optionx::TradeRecord::from_bytes(bytes.data(), bytes.size()), record);
 }
 
 TEST(TradeRecordSerializationTest, RejectsCorruptedPayloads) {
