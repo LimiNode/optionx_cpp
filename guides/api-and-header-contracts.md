@@ -19,7 +19,9 @@
 #include <optionx_cpp/trading_system_platform.hpp> // Offline platform-owner integration.
 #include <optionx_cpp/market_data.hpp>
 #include <optionx_cpp/platforms.hpp>
+#include <optionx_cpp/data/simulator.hpp>
 #include <optionx_cpp/simulator_policy.hpp>
+#include <optionx_cpp/platforms/SimulatorPlatform.hpp>
 #include <optionx_cpp/simulator.hpp>
 #include <optionx_cpp/simulator_market_data.hpp>
 #include <optionx_cpp/platforms/IntradeBarPlatform.hpp>
@@ -49,6 +51,21 @@
 - Public aggregate headers (`optionx.hpp`, `data.hpp`, `trading_system.hpp`,
   `market_data.hpp`, `platforms.hpp`, `storages.hpp`, `components.hpp`,
   `utils.hpp`, `bridges.hpp`, `simulator_policy.hpp`) задают публичные точки подключения.
+- `data/simulator.hpp` owns the simulator DTOs under `optionx`, including
+  source plans, policy, account settings and quote evidence. It imports the
+  opaque Router IDs, not the Router runtime. `data.hpp` also exposes the DTOs.
+  `MarketPriceType::REFERENCE` is a new distinct value after LAST. Selected
+  simulator sources still accept only BID, ASK, MID or REFERENCE. Identity
+  strings use stable SIM-3 codes 0/1/2/3, **not** enum ordinals. The old
+  `SimulatorPriceSide` spelling aliases the common enum; do not cast legacy
+  integer codes directly.
+- `platforms/SimulatorPlatform.hpp` is a supported **configuration** entry
+  point, included by `platforms.hpp`; no runtime class is shipped here.
+  Implementation classes including the compiled policy, fixture, core,
+  quote book, binding and SIM-4A mapper live in `platforms::simulator`.
+  The former names in `platforms` refer to the same types. The compiled
+  snapshot has qualified friend access to private validated resolution;
+  that cross-namespace friend requires its forward declaration.
 - `simulator_policy.hpp` is the lightweight public entry for the pure
   `SimulatorPolicy` resolver. `platforms.hpp` also exposes it, but pulls in
   platform/network dependencies. The leaf under `platforms/SimulatorPlatform/`
@@ -62,7 +79,7 @@
 - `simulator_api.hpp` is the opt-in SIM-4A identity/DTO prototype aggregate.
   It prepares existing trading DTOs and simulator core before the internal
   mapper leaf. It is not the public SimulatorPlatform runtime. See the
-  [SIM-4A contract](simulator-api-contract.md); pure `simulator.hpp` is unchanged.
+  [SIM-4A contract](simulator-api-contract.md); `simulator.hpp` remains offline.
 - `trading_system.hpp` is the single public entry point for the complete
   trading-system domain. It includes the domain contracts, trading-specific
   MDBX storage, and execution recovery. Consumers that need only the pure
