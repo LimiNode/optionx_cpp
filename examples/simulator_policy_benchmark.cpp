@@ -6,7 +6,7 @@ int main() {
     using namespace optionx;
     using namespace optionx::platforms;
     SimulatorPolicy policy;
-    policy.defaults.payout_ppm = 750000;
+    policy.defaults.payout = 0.75;
     policy.defaults.min_stake_minor = 1;
     policy.defaults.max_stake_minor = 100000;
     policy.allowed_expiry = {60, 300};
@@ -17,7 +17,7 @@ int main() {
         rule.priority = static_cast<std::int32_t>(i);
         rule.selector.utc_window = SimulatorTimeWindow{i * 600, (i + 1) * 600};
         rule.selector.expiry = SimulatorExpiryRange{60 + (i % 4) * 60, 300};
-        rule.overrides.payout_ppm = 500000 + i * 1000;
+        rule.overrides.payout = 0.50 + i * 0.001;
         policy.rules.push_back(std::move(rule));
     }
     using clock = std::chrono::steady_clock;
@@ -35,16 +35,16 @@ int main() {
     const auto reference_start = clock::now();
     for (std::size_t i = 0; i < reference_count; ++i) {
         const auto a = policy.resolve(request(i));
-        reference_sum += a.values.payout_ppm.value_or(0);
+        reference_sum += a.payout_ppm.value_or(0);
     }
     const auto reference_end = clock::now();
     for (std::size_t i = 0; i < reference_count; ++i)
-        snapshot_sum += validated->resolve(request(i)).values.payout_ppm.value_or(0);
+        snapshot_sum += validated->resolve(request(i)).payout_ppm.value_or(0);
     if (reference_sum != snapshot_sum) return 2;
     const auto fast_start = clock::now();
     std::int64_t fast_sum = 0;
     for (std::size_t i = 0; i < snapshot_count; ++i)
-        fast_sum += validated->resolve(request(i)).values.payout_ppm.value_or(0);
+        fast_sum += validated->resolve(request(i)).payout_ppm.value_or(0);
     const auto fast_end = clock::now();
     const auto micros = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
     std::cout << "symbols=16 rules=64 time_cells=65 expiry_cells=4 reachable_cells=8320\n"

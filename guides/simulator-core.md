@@ -23,7 +23,7 @@ using namespace optionx;
 using namespace optionx::platforms;
 
 SimulatorPolicy policy;
-policy.defaults.payout_ppm = 750000;
+policy.defaults.payout = 0.75;
 policy.defaults.min_stake_minor = 100;
 policy.defaults.max_stake_minor = 10000;
 policy.defaults.max_active_global = 2;
@@ -34,10 +34,14 @@ policy.symbols["EURUSD"] = {};
 auto validated = SimulatorPolicySnapshot::create(policy);
 if (!validated) throw std::invalid_argument("invalid policy");
 
-SimulatorCore core(
-    {"paper-example", CurrencyType::USD, 2, 100000},
-    {150, 100, 0, 8}, // open delay, response delay, max quote age (ms), lifetime records
-    *validated,
+SimulatorAccountConfig account;
+account.account_id = "paper-example";
+account.initial_balance_minor = 100000;
+SimulatorExecutionConfig execution;
+execution.open_delay_ms = 150;
+execution.response_delay_ms = 100;
+execution.max_records = 8;
+SimulatorCore core(account, execution, *validated,
     SimulatorQuoteFixture({{"EURUSD", 150, 110000}, {"EURUSD", 60150, 110010}}));
 auto command = core.enqueue({"EURUSD", OrderType::BUY, 1000, 60});
 if (!command) throw std::runtime_error("queue full/stopped");
@@ -52,6 +56,16 @@ There is no implicit currency conversion. Precision 2 means 100 units = 1
 account currency unit, including for stake thresholds in policy. Hosts must
 choose precision explicitly for their currency; the default of 2 is not a
 claim about native precision of cryptocurrencies.
+
+Policy input uses an optional `double payout` net ratio: 0.75 means a winning
+stake of 100 earns 75. Unset means inherit, zero is explicit. Reject negative,
+non-finite and out-of-range values. Multiply the binary64 input by 1,000,000;
+the product must be below 2^63. Round to nearest ppm (ties upward) at
+snapshot creation for each configured override. Values above 1 are supported;
+overflow at the actual stake is still rejected by the integer ledger. The
+direct reference resolver validates and quantizes on demand. Frozen
+`payout_ppm` is result evidence only. Use `result.payout_ppm` rather than
+`result.values.payout_ppm`. Rule values expose the original ratio.
 
 Execution defaults are zero open/response delay and **zero quote age** (exact
 timestamp only). Nonzero freshness is explicitly opt-in. Negative timing,

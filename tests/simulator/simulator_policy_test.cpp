@@ -1,6 +1,7 @@
 #include <optionx_cpp/simulator_policy.hpp>
 
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace optionx;
 using namespace optionx::platforms;
@@ -13,9 +14,9 @@ SimulatorPolicy example_policy() {
     policy.defaults.min_stake_minor = 100;
     policy.defaults.max_stake_minor = 10000;
     policy.defaults.max_active_global = 10;
-    policy.symbols["EURUSD"].payout_ppm = 750000;
+    policy.symbols["EURUSD"].payout = 0.75;
     policy.symbols["EURUSD"].max_active_symbol = 3;
-    policy.symbols["GBPUSD"].payout_ppm = 800000;
+    policy.symbols["GBPUSD"].payout = 0.8;
     policy.excluded_expiries.insert(120);
 
     SimulatorRule rule;
@@ -24,7 +25,7 @@ SimulatorPolicy example_policy() {
     rule.selector.symbol = "EURUSD";
     rule.selector.direction = OrderType::BUY;
     rule.selector.utc_window = SimulatorTimeWindow{64500, 65100};
-    rule.overrides.payout_ppm = 500000;
+    rule.overrides.payout = 0.5;
     rule.overrides.max_stake_minor = 2000;
     policy.rules.push_back(rule);
     return policy;
@@ -37,19 +38,54 @@ SimulatorPolicyRequest request(const std::string& symbol, OrderType direction,
 
 } // namespace
 
+TEST(SimulatorPolicyTest, CompileNetRatioOnceWithHalfUpRounding) {
+    auto policy = example_policy();
+    auto& ratio = policy.symbols["EURUSD"].payout;
+    const auto query = request("EURUSD", OrderType::BUY, 0);
+    for (const auto& pair : std::vector<std::pair<double, std::int64_t>>{
+            {0.0, 0}, {0.00000049, 0}, {0.0000005, 1}, {0.50, 500000},
+            {0.75, 750000}, {0.825, 825000}, {1.0, 1000000}, {1.25, 1250000}}) {
+        ratio = pair.first;
+        const auto snapshot = SimulatorPolicySnapshot::create(policy);
+        ASSERT_TRUE(snapshot);
+        EXPECT_EQ(policy.resolve(query).payout_ppm, pair.second);
+        ratio = 0.123;
+        const auto result = snapshot->resolve(query);
+        EXPECT_EQ(result.values.payout, pair.first);
+        EXPECT_EQ(result.payout_ppm, pair.second);
+        EXPECT_EQ(snapshot->resolve(request("EURUSD", OrderType::BUY, 64500)).payout_ppm, 500000);
+    }
+}
+
+TEST(SimulatorPolicyTest, RejectUnrepresentableRatioInAnyLayer) {
+    for (double invalid : {-0.01, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(), 0x1p63 / 1000000.0,
+                           std::numeric_limits<double>::max()}) {
+        auto policy = example_policy();
+        policy.defaults.payout = invalid;
+        EXPECT_FALSE(SimulatorPolicySnapshot::create(policy));
+        policy = example_policy();
+        policy.symbols["GBPUSD"].payout = invalid;
+        EXPECT_FALSE(SimulatorPolicySnapshot::create(policy));
+        policy = example_policy();
+        policy.rules.front().overrides.payout = invalid;
+        EXPECT_FALSE(SimulatorPolicySnapshot::create(policy));
+    }
+}
+
 TEST(SimulatorPolicyTest, ExampleBoundaryTableAndPartialOverrides) {
     const auto policy = example_policy();
     ASSERT_EQ(policy.validate(), SimulatorPolicyError::NONE);
 
     const auto before = policy.resolve(request("EURUSD", OrderType::BUY, 64499));
     EXPECT_EQ(before.error, SimulatorPolicyError::NONE);
-    EXPECT_EQ(before.values.payout_ppm, 750000);
+    EXPECT_EQ(before.payout_ppm, 750000);
     EXPECT_EQ(before.values.max_stake_minor, 10000);
     EXPECT_TRUE(before.applied_rule_ids.empty());
 
     const auto start = policy.resolve(request("EURUSD", OrderType::BUY, 64500));
     EXPECT_EQ(start.error, SimulatorPolicyError::NONE);
-    EXPECT_EQ(start.values.payout_ppm, 500000);
+    EXPECT_EQ(start.payout_ppm, 500000);
     EXPECT_EQ(start.values.max_stake_minor, 2000);
     EXPECT_EQ(start.values.min_stake_minor, 100);
     EXPECT_EQ(start.values.max_active_global, 10u);
@@ -58,13 +94,13 @@ TEST(SimulatorPolicyTest, ExampleBoundaryTableAndPartialOverrides) {
     EXPECT_EQ(start.applied_rule_ids.front(), "close-window");
 
     const auto last = policy.resolve(request("EURUSD", OrderType::BUY, 65099));
-    EXPECT_EQ(last.values.payout_ppm, 500000);
+    EXPECT_EQ(last.payout_ppm, 500000);
     const auto end = policy.resolve(request("EURUSD", OrderType::BUY, 65100));
-    EXPECT_EQ(end.values.payout_ppm, 750000);
+    EXPECT_EQ(end.payout_ppm, 750000);
     const auto sell = policy.resolve(request("EURUSD", OrderType::SELL, 64800));
-    EXPECT_EQ(sell.values.payout_ppm, 750000);
+    EXPECT_EQ(sell.payout_ppm, 750000);
     const auto gbp = policy.resolve(request("GBPUSD", OrderType::BUY, 64800));
-    EXPECT_EQ(gbp.values.payout_ppm, 800000);
+    EXPECT_EQ(gbp.payout_ppm, 800000);
     EXPECT_FALSE(gbp.values.max_active_symbol.has_value());
 }
 
@@ -112,21 +148,21 @@ TEST(SimulatorPolicyTest, PrioritySpecificityAndDurationThreshold) {
     SimulatorRule global;
     global.id = "global";
     global.priority = 1;
-    global.overrides.payout_ppm = 650000;
+    global.overrides.payout = 0.65;
     policy.rules.push_back(global);
     SimulatorRule duration;
     duration.id = "long-eurusd";
     duration.priority = 11;
     duration.selector.symbol = "EURUSD";
     duration.selector.expiry = SimulatorExpiryRange{300, 30000};
-    duration.overrides.payout_ppm = 600000;
+    duration.overrides.payout = 0.6;
     policy.rules.push_back(duration);
     ASSERT_EQ(policy.validate(), SimulatorPolicyError::NONE);
-    EXPECT_EQ(policy.resolve(request("EURUSD", OrderType::BUY, 64800, 60)).values.payout_ppm,
+    EXPECT_EQ(policy.resolve(request("EURUSD", OrderType::BUY, 64800, 60)).payout_ppm,
               500000);
-    EXPECT_EQ(policy.resolve(request("EURUSD", OrderType::BUY, 64800, 300)).values.payout_ppm,
+    EXPECT_EQ(policy.resolve(request("EURUSD", OrderType::BUY, 64800, 300)).payout_ppm,
               600000);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::BUY, 64800, 300)).values.payout_ppm,
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::BUY, 64800, 300)).payout_ppm,
               650000);
 }
 
@@ -217,21 +253,21 @@ TEST(SimulatorPolicyTest, DayEndAndMidnightWindowsUseHalfOpenBounds) {
     SimulatorRule full_day;
     full_day.id = "full-day";
     full_day.selector.utc_window = SimulatorTimeWindow{0, 86400};
-    full_day.overrides.payout_ppm = 700000;
+    full_day.overrides.payout = 0.7;
     policy.rules.push_back(full_day);
     EXPECT_EQ(policy.validate(), SimulatorPolicyError::NONE);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 0)).values.payout_ppm, 700000);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).values.payout_ppm, 700000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 0)).payout_ppm, 700000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).payout_ppm, 700000);
 
     policy.rules.back().selector.utc_window = SimulatorTimeWindow{86399, 86400};
     EXPECT_EQ(policy.validate(), SimulatorPolicyError::NONE);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86398)).values.payout_ppm, 800000);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).values.payout_ppm, 700000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86398)).payout_ppm, 800000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).payout_ppm, 700000);
 
     policy.rules.back().selector.utc_window = SimulatorTimeWindow{86399, 0};
     EXPECT_EQ(policy.validate(), SimulatorPolicyError::NONE);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).values.payout_ppm, 700000);
-    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 0)).values.payout_ppm, 800000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 86399)).payout_ppm, 700000);
+    EXPECT_EQ(policy.resolve(request("GBPUSD", OrderType::SELL, 0)).payout_ppm, 800000);
     policy.rules.back().selector.utc_window = SimulatorTimeWindow{86400, 0};
     EXPECT_EQ(policy.validate(), SimulatorPolicyError::INVALID_CONFIG);
     policy.rules.back().selector.utc_window = SimulatorTimeWindow{0, 0};
@@ -245,7 +281,7 @@ TEST(SimulatorPolicyTest, RuleOrderDoesNotChangeResolutionAndInvalidEnumIsReject
     payout.priority = 20;
     payout.selector.symbol = "EURUSD";
     payout.selector.utc_window = SimulatorTimeWindow{64800, 65000};
-    payout.overrides.payout_ppm = 900000;
+    payout.overrides.payout = 0.9;
     policy.rules.push_back(payout);
     const auto first = policy.resolve(request("EURUSD", OrderType::BUY, 64800));
     ASSERT_EQ(first.error, SimulatorPolicyError::NONE);
@@ -255,7 +291,7 @@ TEST(SimulatorPolicyTest, RuleOrderDoesNotChangeResolutionAndInvalidEnumIsReject
     std::reverse(policy.rules.begin(), policy.rules.end());
     const auto reversed = policy.resolve(request("EURUSD", OrderType::BUY, 64800));
     EXPECT_EQ(reversed.error, SimulatorPolicyError::NONE);
-    EXPECT_EQ(reversed.values.payout_ppm, first.values.payout_ppm);
+    EXPECT_EQ(reversed.payout_ppm, first.payout_ppm);
     EXPECT_EQ(reversed.applied_rule_ids, first.applied_rule_ids);
 
     const auto invalid = static_cast<OrderType>(999);
@@ -294,7 +330,7 @@ TEST(SimulatorPolicySnapshotTest, MatchesConservativeResolverIncludingInvalidReq
                     const auto b = snapshot->resolve(facts);
                     EXPECT_EQ(a.error, b.error);
                     EXPECT_EQ(a.values.available, b.values.available);
-                    EXPECT_EQ(a.values.payout_ppm, b.values.payout_ppm);
+                    EXPECT_EQ(a.payout_ppm, b.payout_ppm);
                     EXPECT_EQ(a.values.min_stake_minor, b.values.min_stake_minor);
                     EXPECT_EQ(a.values.max_stake_minor, b.values.max_stake_minor);
                     EXPECT_EQ(a.values.max_active_global, b.values.max_active_global);
@@ -311,12 +347,12 @@ TEST(SimulatorPolicySnapshotTest, OwnsCopyAndRejectsInvalidUpdates) {
     const auto snapshot = SimulatorPolicySnapshot::create(policy);
     ASSERT_TRUE(snapshot);
     policy.version = 2;
-    policy.symbols["EURUSD"].payout_ppm = -1;
+    policy.symbols["EURUSD"].payout = -0.000001;
     SimulatorPolicyError error = SimulatorPolicyError::NONE;
     EXPECT_FALSE(SimulatorPolicySnapshot::create(policy, &error));
     EXPECT_EQ(error, SimulatorPolicyError::INVALID_CONFIG);
     EXPECT_EQ(policy.resolve(request("EURUSD", OrderType::BUY, 0)).error, error);
-    EXPECT_EQ(snapshot->resolve(request("EURUSD", OrderType::BUY, 0)).values.payout_ppm, 750000);
+    EXPECT_EQ(snapshot->resolve(request("EURUSD", OrderType::BUY, 0)).payout_ppm, 750000);
     EXPECT_EQ(snapshot->version(), 1u);
 }
 

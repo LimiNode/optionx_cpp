@@ -322,14 +322,14 @@ namespace optionx::platforms::simulator {
             if (error != TradeErrorCode::SUCCESS) { fail(record, index, error); return; }
             auto tick = quote(trade);
             if (!tick) { fail(record, index, TradeErrorCode::NO_CONNECTION); return; }
-            const auto profit = win_profit(trade.order.stake_minor, *policy.values.payout_ppm);
+            const auto profit = win_profit(trade.order.stake_minor, *policy.payout_ppm);
             if (!profit || *profit > max_money - m_account.balance_minor - m_profit_headroom) {
                 fail(record, index, TradeErrorCode::INVALID_REQUEST); return;
             }
             trade.applied_rule_ids = std::move(policy.applied_rule_ids);
             trade.open_quote = std::move(tick);
             trade.policy_version = m_policy.version();
-            trade.payout_ppm = policy.values.payout_ppm;
+            trade.payout_ppm = policy.payout_ppm;
             trade.open_ms = m_now;
             trade.expiry_ms = m_now + static_cast<std::int64_t>(trade.order.duration_seconds) * 1000;
             trade.wait_deadline_ms = *trade.expiry_ms + m_execution.bounded_wait_ms;

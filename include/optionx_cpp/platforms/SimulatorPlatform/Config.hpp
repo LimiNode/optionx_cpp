@@ -10,9 +10,11 @@ namespace optionx::platforms::simulator {
     /// \class Config
     /// \brief Named settings accepted by an offline platform without an auth callback.
     struct Config final : IPlatformConfig {
+        SimulatorIdentityScope identity;
         SimulatorAccountConfig account;
         SimulatorExecutionConfig execution;
         SimulatorPolicy policy;
+        std::vector<SimulatorMarketDataConfig> sources; ///< Optional host Router binding settings.
 
         PlatformType platform_type() const noexcept override { return PlatformType::SIMULATOR; }
     };

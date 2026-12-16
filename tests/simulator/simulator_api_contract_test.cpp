@@ -17,7 +17,7 @@ TradeRequest request() {
 }
 SimulatorPolicySnapshot policy() {
     SimulatorPolicy p;
-    p.defaults.payout_ppm = 750000;
+    p.defaults.payout = 0.75;
     p.defaults.min_stake_minor = 1; p.defaults.max_stake_minor = 100000;
     p.defaults.max_active_global = 4; p.defaults.max_active_symbol = 4;
     p.allowed_expiry = {1, 60}; p.symbols["EURUSD"] = {};

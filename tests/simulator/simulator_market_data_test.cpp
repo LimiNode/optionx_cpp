@@ -51,7 +51,7 @@ SimulatorPolicySnapshot policy() {
     SimulatorPolicy value;
     value.symbols["EURUSD"] = {}; value.symbols["GBPUSD"] = {};
     value.defaults.available = true;
-    value.defaults.payout_ppm = 750000; value.defaults.min_stake_minor = 1;
+    value.defaults.payout = 0.75; value.defaults.min_stake_minor = 1;
     value.defaults.max_stake_minor = 10000; value.allowed_expiry = {60, 60};
     const auto snapshot = SimulatorPolicySnapshot::create(value);
     if (!snapshot) throw std::invalid_argument("test simulator policy");
