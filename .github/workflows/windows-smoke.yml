@@ -47,6 +47,18 @@ jobs:
           .\build-windows\Debug\trade_result_query_test.exe --gtest_brief=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Build and run trade history regressions
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build-windows\bin;$PWD\build-windows\Debug;$env:PATH"
+          $tests = @('trade_record_db_test', 'trade_record_stats_test', 'trade_record_storage_test')
+          cmake --build build-windows --config Debug --target @tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in $tests) {
+            & ".\build-windows\Debug\$test.exe" --gtest_brief=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Build lifecycle stack test and example
         run: >
           cmake --build build-windows --config Debug --target

@@ -28,13 +28,11 @@ namespace optionx::storage {
 
             // Time range check
             if (query.range_mode != optionx::TimeRangeMode::NONE) {
-                if (query.start_ms != 0 || query.stop_ms != 0) {
-                    if (ts < query.start_ms) return false;
-                    if (query.range_mode == optionx::TimeRangeMode::CLOSED) {
-                        if (ts > query.stop_ms) return false;
-                    } else {
-                        if (ts >= query.stop_ms) return false;
-                    }
+                if (ts < query.start_ms) return false;
+                if (query.range_mode == optionx::TimeRangeMode::CLOSED) {
+                    if (ts > query.stop_ms) return false;
+                } else {
+                    if (ts >= query.stop_ms) return false;
                 }
             }
 

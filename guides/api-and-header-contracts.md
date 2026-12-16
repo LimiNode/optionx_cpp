@@ -655,6 +655,14 @@ classic options это фиксированное `TradeRequest::expiry_time`, �
 
 Trade statistics ordering:
 
+- `include_non_terminal` includes pending rows in counts and the result-rate
+  denominator only. `include_errors` independently includes failed/cancelled
+  rows and allows them to break outcome streaks. Neither creates cash flows.
+- A selected monetary population needs one currency or an explicit converter.
+  The full calculator throws `std::invalid_argument` for mixed native money,
+  missing/non-positive/non-finite required rates, or non-finite valuations.
+  Use the rate matrix (direct or inverse), a timestamp-aware converter or
+  filter to one currency. No implicit one-to-one valuation.
 - Realized monetary curves are event-based. Synthetic equity/profit aggregates
   `profit` by result timestamp, and sweep-line free-funds aggregates all
   open/close deltas with the same timestamp before drawdown is updated.
@@ -681,6 +689,25 @@ Trade ID and result merge contract:
   so patch semantics must stay conservative near valid zero values.
 
 ## Storage Result Contract
+
+Local trade history differs from broker history. `find_records` uses exact
+selected millisecond bounds even for long-lived trades. AUTO and positive
+placement ranges can use the biased minute index; other timestamp fields
+may scan the entire table. `coarse_expansion_ms` is a compatibility field
+and cannot truncate a result. NONE disables bounds. In local snapshots zero
+is the stored missing-time sentinel, so positive bounds exclude it.
+
+Set `fix_stale_status = false` for raw history. Otherwise non-state predicates
+define the population and its latest terminal close. Stale copies may become
+CHECK_ERROR before state filters and paging. The original rows stay intact.
+
+Positive `unique_id` is a single-request lookup within a trade database.
+Use distinct UIDs or leave them zero for multiple trades of one `signal_id`.
+Conflicting UID ownership and ambiguous broker matches are errors, never
+instructions to replace the first candidate. Prefer explicit `trade_id` for
+updates. The broker fallback requires matching account, platform and account
+type. Use `find_records` rather than the vector convenience function whenever
+the distinction between an empty selection and a read failure matters.
 
 Storage services share common operation result DTOs:
 

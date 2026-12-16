@@ -6,11 +6,14 @@
 /// \brief Computes TradeStats from a vector of TradeRecord objects.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include <time_shield.hpp>
@@ -20,6 +23,15 @@
 
 namespace optionx::storage {
 
+    namespace detail {
+        inline bool selected_for_stats(const TradeRecord& rec, const TradeStatsConfig& config) noexcept {
+            if (config.selection == TradeStatsSelection::FIRST_MM_STEP && rec.mm_step != 0) return false;
+            if (config.selection == TradeStatsSelection::LAST_IN_GROUP && !rec.last_in_group()) return false;
+            if (!config.include_errors && is_error_trade_state(rec.trade_state)) return false;
+            return config.include_non_terminal || is_terminal_trade_state(rec.trade_state);
+        }
+    }
+
     /// \class TradeStatsCalculator
     /// \brief Static calculator producing a full statistical summary over trade records.
     class TradeStatsCalculator {
@@ -27,6 +39,7 @@ namespace optionx::storage {
         /// \brief Calculates statistics from a collection of trade records.
         /// \param records Input trade records.
         /// \param config Optional filtering and conversion configuration.
+        /// \throws std::invalid_argument If selected amounts cannot be valued in a single currency.
         /// \return Heap-allocated TradeStats (large struct — never returned by value).
         static std::unique_ptr<optionx::TradeStats> calc(
                 const std::vector<optionx::TradeRecord>& records,
@@ -39,6 +52,7 @@ namespace optionx::storage {
             std::map<std::int64_t, double> hourly_profit_map;
 
             std::uint64_t volume_trade_count = 0;
+            std::optional<CurrencyType> native_currency;
 
             struct Event {
                 std::int64_t ts;
@@ -58,22 +72,16 @@ namespace optionx::storage {
                     continue;
                 }
 
-                // 2. Determine if this record contributes to selected statistics.
-                const bool include_selected = include_by_selection(rec, config);
-                bool include_outcome = include_selected;
+                if (!detail::selected_for_stats(rec, config)) continue;
 
-                // 3. Error / terminal inclusion for outcome stats
-                if (include_outcome) {
-                    if (!config.include_errors && optionx::is_error_trade_state(rec.trade_state)) {
-                        include_outcome = false;
+                if (optionx::is_result_state(rec.trade_state)) {
+                    if (!config.convert && !config.convert_currency &&
+                        config.currency_matrix.base_currency == CurrencyType::UNKNOWN) {
+                        if (native_currency && *native_currency != rec.currency) {
+                            throw std::invalid_argument("Mixed trade currencies require a conversion policy");
+                        }
+                        native_currency = rec.currency;
                     }
-                    if (!config.include_non_terminal && !optionx::is_terminal_trade_state(rec.trade_state)) {
-                        include_outcome = false;
-                    }
-                }
-
-                // 4. Monetary aggregations (same selected result-state population)
-                if (include_selected && optionx::is_result_state(rec.trade_state)) {
                     const auto curve_ts = rec.close_date > 0 ? rec.close_date : rec.open_date;
                     const auto amount_ts = rec.open_date > 0 ? rec.open_date : curve_ts;
                     const double amount = convert_money(rec.amount, rec.currency, amount_ts, config);
@@ -134,8 +142,8 @@ namespace optionx::storage {
                     }
                 }
 
-                // 6. Winrate / outcome aggregations (terminal trades only, subject to selection)
-                if (include_outcome && optionx::is_terminal_trade_state(rec.trade_state)) {
+                // Pending rows can contribute to counts but never to the terminal sequence.
+                {
                     stats.total.add(rec);
                     if (rec.order_type == optionx::OrderType::BUY) stats.buy.add(rec);
                     else if (rec.order_type == optionx::OrderType::SELL) stats.sell.add(rec);
@@ -180,7 +188,9 @@ namespace optionx::storage {
                         }
                     }
 
-                    outcome_events.push_back(make_outcome_event(rec));
+                    if (is_terminal_trade_state(rec.trade_state)) {
+                        outcome_events.push_back(make_outcome_event(rec));
+                    }
                 }
             }
 
@@ -353,13 +363,14 @@ namespace optionx::storage {
                 const optionx::TradeStatsConfig& config) {
             const auto to = config.currency_matrix.base_currency;
             if (config.convert_currency) {
-                return config.convert_currency(value, from, to, timestamp_ms);
+                value = config.convert_currency(value, from, to, timestamp_ms);
+            } else if (to != optionx::CurrencyType::UNKNOWN) {
+                value = config.currency_matrix.convert_to_base(value, from);
+            } else if (config.convert) {
+                value = config.convert(value, from);
             }
-            if (to != optionx::CurrencyType::UNKNOWN) {
-                return config.currency_matrix.convert_to_base(value, from);
-            }
-            if (config.convert) {
-                return config.convert(value, from);
+            if (!std::isfinite(value)) {
+                throw std::invalid_argument("Non-finite trade valuation");
             }
             return value;
         }
@@ -527,18 +538,6 @@ namespace optionx::storage {
                 append_equity_sample(stats, ts, equity, baseline);
                 update_equity_drawdown(stats, ts, equity, peak);
             }
-        }
-
-        static bool include_by_selection(
-                const optionx::TradeRecord& rec,
-                const optionx::TradeStatsConfig& config) noexcept {
-            if (config.selection == optionx::TradeStatsSelection::FIRST_MM_STEP && rec.mm_step != 0) {
-                return false;
-            }
-            if (config.selection == optionx::TradeStatsSelection::LAST_IN_GROUP) {
-                return rec.last_in_group();
-            }
-            return true;
         }
 
         static void recount_series(
