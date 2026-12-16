@@ -1,3 +1,5 @@
+static_assert(__cplusplus >= 201703L, "The OptionX target must expose C++17 to header dependencies");
+
 #include <optionx_cpp/optionx.hpp>
 
 #include <string>
