@@ -83,19 +83,35 @@ int main() {
 
     // Reads are available both synchronously and through the buffered callback
     // path used by event-loop integrations.
-    auto records_at_open_ms = db.find_by_timestamp(open_timestamp);
-    std::cout << "Records at open millisecond: " << records_at_open_ms.records.size() << std::endl;
+    const auto at_placement = db.find_by_timestamp(open_record.place_date);
+    if (!at_placement.ok()) return 1;
+    std::cout << "Records at placement millisecond: " << at_placement.records.size() << std::endl;
 
-    auto records_in_range = db.find_range(open_timestamp - 1000, open_timestamp + 61000);
-    std::cout << "Records in range: " << records_in_range.records.size() << std::endl;
+    optionx::TradeRecordQuery week;
+    week.range_mode = optionx::TimeRangeMode::HALF_OPEN;
+    week.stop_ms = open_timestamp + 1;
+    week.start_ms = week.stop_ms - 7LL * 86400000;
+    week.fix_stale_status = false;
+    week.filter.currencies.add_include(optionx::CurrencyType::USD);
+    auto history = db.find_records(week);
+    if (!history.ok()) {
+        std::cerr << "History read failed: " << history.message << '\n';
+        return 1;
+    }
+    std::cout << "Records this week: " << history.records.size() << '\n';
+    const auto stats = optionx::storage::TradeStatsCalculator::calc(history.records);
+    for (const auto& entry : stats->by_symbol) {
+        std::cout << entry.first << " win rate: " << entry.second.winrate << '\n';
+    }
 
     bool callback_called = false;
-    db.enqueue_find_by_trade_id(request.trade_id, [&](optionx::storage::TradeRecordDBReadResult result) {
+    const auto queued = db.enqueue_find_by_trade_id(request.trade_id, [&](optionx::storage::TradeRecordDBReadResult result) {
         callback_called = true;
         if (result.ok()) {
             std::cout << "Buffered read callback, trade_id: " << result.record.trade_id << std::endl;
         }
     });
+    if (queued != optionx::storage::TradeRecordDBStatus::SUCCESS) return 1;
     db.process();
     std::cout << "Buffered callback delivered: " << (callback_called ? "yes" : "no") << std::endl;
 
