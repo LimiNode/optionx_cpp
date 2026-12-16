@@ -22,15 +22,13 @@ namespace optionx::platforms {
         /// \brief Returns a reference to the trade result callback.
         /// \return Reference to the stored trade result callback, or a null function if not set.
         virtual trade_result_callback_t& on_trade_result() {
-            static trade_result_callback_t null_callback;
-            return null_callback;
+            return m_result_callback;
         }
 
         /// \brief Returns provider used by concrete platforms to initialize TradeRequest::trade_id.
         /// \return Mutable provider callback, or a null provider for base platforms.
         virtual trade_id_provider_t& on_trade_id() {
-            static trade_id_provider_t null_provider;
-            return null_provider;
+            return m_id_provider;
         }
 
         /// \brief Places a trade based on the specified trade request.
@@ -74,6 +72,10 @@ namespace optionx::platforms {
         virtual bool fetch_trade_history(trade_history_callback_t callback) {
             return fetch_trade_history(TradeHistoryRequest::all(), std::move(callback));
         }
+
+    private:
+        trade_result_callback_t m_result_callback;
+        trade_id_provider_t m_id_provider;
     };
 
 } // namespace optionx::platforms

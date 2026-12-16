@@ -15,6 +15,7 @@
 
 #include "IEndpointConfig.hpp"
 #include "trading.hpp"
+#include "IPlatformConfig.hpp"
 #include "account/enums.hpp"
 #include "account/AccountInfoRequest.hpp"
 #include "account/IAuthData.hpp"
