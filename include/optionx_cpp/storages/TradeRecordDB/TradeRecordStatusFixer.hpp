@@ -54,7 +54,7 @@ namespace optionx::storage {
             }
             if (max_close_date == 0) return;
 
-            const std::int64_t stale_border = max_close_date - wait_status_ms;
+            const auto stale_border = max_close_date - std::max<std::int64_t>(0, wait_status_ms);
             if (stale_border <= 0) return;
 
             for (auto& rec : records) {
@@ -69,7 +69,7 @@ namespace optionx::storage {
                 if (rec.close_date > 0 && rec.close_date < stale_border) {
                     should_check_error = true;
                 } else if (rec.open_date > 0 && rec.duration > 0 &&
-                           (rec.open_date + rec.duration * 1000) < stale_border) {
+                           static_cast<std::int64_t>(rec.duration) * 1000 < stale_border - rec.open_date) {
                     should_check_error = true;
                 }
 

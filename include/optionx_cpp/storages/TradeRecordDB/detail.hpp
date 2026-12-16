@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <time_shield/conversions/time_unit_conversions.hpp>
@@ -15,6 +16,20 @@
 #include "data.hpp"
 
 namespace optionx::storage::detail {
+
+    /// \brief A correlation lookup must not override contradicting identity evidence.
+    inline bool conflicting_correlation(const TradeRecord& a, const TradeRecord& b) noexcept {
+        const auto conflict = [](const auto& lhs, const auto& rhs) {
+            using Value = std::decay_t<decltype(lhs)>;
+            return lhs != Value{} && rhs != Value{} && lhs != rhs;
+        };
+        return conflict(a.account_id, b.account_id) || conflict(a.signal_id, b.signal_id) ||
+               conflict(a.platform_type, b.platform_type) || conflict(a.account_type, b.account_type) ||
+               conflict(a.option_id, b.option_id) || conflict(a.option_hash, b.option_hash) ||
+               conflict(a.unique_hash, b.unique_hash) || conflict(a.symbol, b.symbol) ||
+               conflict(a.currency, b.currency) || conflict(a.order_type, b.order_type) ||
+               conflict(a.option_type, b.option_type);
+    }
 
     /// \brief Selects canonical timestamp used by TradeRecordDB timestamp queries.
     ///

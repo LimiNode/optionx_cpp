@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -417,6 +419,59 @@ TEST(TradeRecordDBTest, FindDayUsesNamedZoneDstEndBoundaries) {
     EXPECT_TRUE(contains_uid(result.records, 3));
     EXPECT_TRUE(contains_uid(result.records, 4));
     EXPECT_FALSE(contains_uid(result.records, 5));
+}
+
+TEST(TradeStatsCalculatorTest, PendingAndErrorFlagsIndependentlyControlPopulation) {
+    using State = optionx::TradeState;
+    auto a = make_win_record(1, 100000, 10.0, 8.0);
+    auto pending = make_win_record(2, 200000, 10.0, 99.0, "GBPUSD", State::IN_PROGRESS);
+    auto b = make_win_record(3, 300000, 10.0, 8.0);
+    auto error = make_win_record(4, 400000, 10.0, 99.0, "USDJPY", State::CHECK_ERROR);
+    for (bool errors : {false, true}) {
+        for (bool active : {false, true}) {
+            optionx::TradeStatsConfig cfg;
+            cfg.include_errors = errors;
+            cfg.include_non_terminal = active;
+            const auto stats = TradeStatsCalculator::calc({a, pending, b, error}, cfg);
+            EXPECT_EQ(stats->total.trades, 2u + errors + active);
+            EXPECT_EQ(stats->total.errors, errors ? 1u : 0u);
+            EXPECT_DOUBLE_EQ(stats->total.winrate, 1.0);
+            EXPECT_DOUBLE_EQ(stats->total.result_rate, 2.0 / (2 + errors + active));
+            EXPECT_EQ(stats->by_symbol.count("GBPUSD"), active ? 1u : 0u);
+            EXPECT_EQ(stats->by_symbol.count("USDJPY"), errors ? 1u : 0u);
+            EXPECT_EQ(stats->series.max_win_series, 2u);
+            EXPECT_DOUBLE_EQ(stats->total_profit, 16.0);
+            EXPECT_DOUBLE_EQ(stats->total_volume, 20.0);
+        }
+    }
+}
+
+TEST(TradeStatsCalculatorTest, MixedMoneyRequiresExplicitConversionOfSelectedResults) {
+    using Currency = optionx::CurrencyType;
+    auto usd = make_win_record(1, 100000, 10.0, 8.0);
+    auto eur = make_win_record(2, 200000, 10.0, 8.0);
+    eur.currency = Currency::EUR;
+    optionx::TradeStatsConfig cfg;
+    EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
+    cfg.filter.currencies.add_include(Currency::EUR);
+    EXPECT_DOUBLE_EQ(TradeStatsCalculator::calc({usd, eur}, cfg)->total_profit, 8.0);
+    cfg.filter.currencies.clear();
+    cfg.currency_matrix.base_currency = Currency::USD;
+    EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
+    for (double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::quiet_NaN()}) {
+        cfg.currency_matrix.set_rate(Currency::USD, Currency::EUR, invalid);
+        EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
+    }
+    cfg.currency_matrix.set_rate(Currency::USD, Currency::EUR, 0.5);
+    const auto stats = TradeStatsCalculator::calc({usd, eur}, cfg);
+    EXPECT_DOUBLE_EQ(stats->total_profit, 24.0);
+    EXPECT_DOUBLE_EQ(stats->total_volume, 30.0);
+    EXPECT_DOUBLE_EQ(stats->total.winrate, 1.0);
+    cfg.convert_currency = [](double, Currency, Currency, std::int64_t) {
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+    EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
 }
 
 TEST(TradeStatsCalculatorTest, ComputesBasicWinrate) {

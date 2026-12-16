@@ -59,9 +59,9 @@ namespace optionx {
 
         TradeRecordFilter filter;    ///< Field-level filter predicates.
 
-        bool fix_stale_status = true;        ///< Apply stale-status correction to results.
+        bool fix_stale_status = true;        ///< Project stale copies before state predicates and paging.
         std::int64_t wait_status_sec = 30;   ///< Staleness threshold in seconds.
-        std::int64_t coarse_expansion_ms = 86400000; ///< Scan expansion for non-AUTO time_field (default 24h).
+        std::int64_t coarse_expansion_ms = 86400000; ///< Legacy hint, ignored. Ranges are always exact.
 
         /// \brief Creates a query that returns all records matching the field filters.
         /// \return Query without a time range.

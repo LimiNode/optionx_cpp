@@ -102,7 +102,7 @@ namespace optionx::storage {
     inline TradeRecordDBWriteResult TradeRecordDB::write(TradeRecord record) {
         std::lock_guard<std::mutex> lock(m_db_mutex);
         try {
-            return write_no_lock(std::move(record));
+            return upsert_no_lock(std::move(record), true);
         } catch (const mdbxc::MdbxException& ex) {
             LOGIT_PRINT_ERROR("TradeRecordDB write database error: ", ex);
             return detail::write_error(TradeRecordDBStatus::DB_ERROR, std::move(record), ex.what());
@@ -520,91 +520,59 @@ namespace optionx::storage {
         }
     }
 
-    inline TradeRecordDBWriteResult TradeRecordDB::write_no_lock(TradeRecord record) {
+    inline TradeRecordDBWriteResult TradeRecordDB::upsert_no_lock(
+        TradeRecord record, bool require_id) {
         if (!is_open_no_lock()) {
             return detail::write_error(
-                TradeRecordDBStatus::NOT_OPEN,
-                std::move(record),
-                "TradeRecordDB is not open");
+                TradeRecordDBStatus::NOT_OPEN, std::move(record), "TradeRecordDB is not open");
         }
         if (m_read_only) {
             return detail::write_error(
-                TradeRecordDBStatus::READ_ONLY,
-                std::move(record),
-                "TradeRecordDB is read-only");
+                TradeRecordDBStatus::READ_ONLY, std::move(record), "TradeRecordDB is read-only");
         }
-        if (record.trade_id == 0) {
+        if (require_id && record.trade_id == 0) {
             return detail::write_error(
-                TradeRecordDBStatus::INVALID_ARGUMENT,
-                std::move(record),
-                "TradeRecord trade_id is required");
+                TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record), "TradeRecord trade_id is required");
         }
         auto txn = m_connection->transaction(mdbxc::TransactionMode::WRITABLE);
-
-        const auto existing_composite_opt = m_trade_id_index->find(record.trade_id, txn);
-        const auto ts_ms = detail::selected_timestamp_ms(record);
-        const auto unix_minutes = detail::timestamp_ms_to_unix_minutes(ts_ms);
-        const auto new_composite_key = detail::make_composite_key(
-            unix_minutes,
-            record.trade_id);
-
-        if (existing_composite_opt && *existing_composite_opt != new_composite_key) {
-            const auto old_record = m_records->find(*existing_composite_opt, txn);
-            if (old_record && old_record->unique_id > 0 &&
-                old_record->unique_id != record.unique_id) {
-                m_uid_index->erase(old_record->unique_id, txn);
-            }
-            m_records->erase(*existing_composite_opt, txn);
-        }
-
-        m_records->insert_or_assign(new_composite_key, record, txn);
-        if (record.unique_id > 0) {
-            m_uid_index->insert_or_assign(record.unique_id, new_composite_key, txn);
-        }
-        m_trade_id_index->insert_or_assign(record.trade_id, new_composite_key, txn);
-        bump_next_trade_id_no_lock(record.trade_id, txn.handle());
-        update_last_update_no_lock(txn.handle());
-        txn.commit();
-
-        return detail::write_success(std::move(record));
+        auto result = upsert_in_transaction(std::move(record), txn.handle());
+        if (result.ok()) txn.commit();
+        return result;
     }
 
-    inline TradeRecordDBWriteResult TradeRecordDB::upsert_no_lock(TradeRecord record) {
-        if (!is_open_no_lock()) {
-            return detail::write_error(
-                TradeRecordDBStatus::NOT_OPEN,
-                std::move(record),
-                "TradeRecordDB is not open");
-        }
-        if (m_read_only) {
-            return detail::write_error(
-                TradeRecordDBStatus::READ_ONLY,
-                std::move(record),
-                "TradeRecordDB is read-only");
-        }
-
-        auto txn = m_connection->transaction(mdbxc::TransactionMode::WRITABLE);
+    inline TradeRecordDBWriteResult TradeRecordDB::upsert_in_transaction(
+        TradeRecord record, MDBX_txn* txn) {
 
         std::uint32_t selected_trade_id = record.trade_id;
 
-        if (selected_trade_id == 0 && record.unique_id > 0) {
+        if (record.unique_id > 0) {
             const auto existing_composite = m_uid_index->find(record.unique_id, txn);
             if (existing_composite) {
                 const auto existing_record = m_records->find(*existing_composite, txn);
-                if (existing_record) {
-                    selected_trade_id = existing_record->trade_id;
+                if (existing_record && existing_record->unique_id == record.unique_id) {
+                    const auto& original = *existing_record;
+                    if ((selected_trade_id && selected_trade_id != original.trade_id) ||
+                        (!selected_trade_id && detail::conflicting_correlation(record, original))) {
+                        return detail::write_error(
+                            TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
+                            "Correlation ID conflicts with an existing trade");
+                    }
+                    selected_trade_id = original.trade_id;
                 } else {
                     m_uid_index->erase(record.unique_id, txn);
                 }
             }
         }
 
-        if (selected_trade_id == 0 && record.has_broker_identity()) {
-            selected_trade_id = find_broker_identity_key_no_lock(record, txn.handle());
+        if (selected_trade_id == 0 && record.has_broker_identity() &&
+            !resolve_broker_identity_no_lock(record, selected_trade_id, txn)) {
+            return detail::write_error(
+                TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
+                "Broker identity is ambiguous or incomplete; supply trade_id");
         }
 
         if (selected_trade_id == 0) {
-            selected_trade_id = reserve_trade_id_no_lock(txn.handle());
+            selected_trade_id = reserve_trade_id_no_lock(txn);
             if (selected_trade_id == 0) {
                 return detail::write_error(
                     TradeRecordDBStatus::DB_ERROR,
@@ -621,13 +589,16 @@ namespace optionx::storage {
             unix_minutes,
             selected_trade_id);
 
-        if (existing_composite_opt && *existing_composite_opt != new_composite_key) {
+        if (existing_composite_opt) {
             const auto old_record = m_records->find(*existing_composite_opt, txn);
             if (old_record && old_record->unique_id > 0 &&
-                old_record->unique_id != record.unique_id) {
+                old_record->unique_id != record.unique_id &&
+                m_uid_index->find(old_record->unique_id, txn) == *existing_composite_opt) {
                 m_uid_index->erase(old_record->unique_id, txn);
             }
-            m_records->erase(*existing_composite_opt, txn);
+            if (*existing_composite_opt != new_composite_key) {
+                m_records->erase(*existing_composite_opt, txn);
+            }
         }
 
         m_records->insert_or_assign(new_composite_key, record, txn);
@@ -635,9 +606,8 @@ namespace optionx::storage {
             m_uid_index->insert_or_assign(record.unique_id, new_composite_key, txn);
         }
         m_trade_id_index->insert_or_assign(selected_trade_id, new_composite_key, txn);
-        bump_next_trade_id_no_lock(selected_trade_id, txn.handle());
-        update_last_update_no_lock(txn.handle());
-        txn.commit();
+        bump_next_trade_id_no_lock(selected_trade_id, txn);
+        update_last_update_no_lock(txn);
 
         return detail::write_success(std::move(record));
     }
@@ -786,43 +756,31 @@ namespace optionx::storage {
         TradeRecordDBListResult result;
         result.status = TradeRecordDBStatus::SUCCESS;
 
-        // Determine coarse scan range for the MDBX composite-key index.
-        std::int64_t coarse_start_ms = query.start_ms;
-        std::int64_t coarse_stop_ms = query.stop_ms;
-
-        if (query.range_mode == optionx::TimeRangeMode::NONE) {
-            coarse_start_ms = 0;
-            coarse_stop_ms = std::numeric_limits<std::int64_t>::max();
-        } else if (query.time_field != optionx::TradeRecordTimeField::AUTO &&
-                   query.time_field != optionx::TradeRecordTimeField::PLACE_DATE) {
-            // Composite key is built from selected_timestamp_ms (place_date first).
-            // When the user queries by a different field, the record's composite key
-            // bucket may differ from the queried timestamp. Expand scan by
-            // coarse_expansion_ms on both sides to avoid missing records.
-            const auto exp = query.coarse_expansion_ms;
-            coarse_start_ms = (query.start_ms > exp) ? (query.start_ms - exp) : 0LL;
-            if (query.stop_ms < std::numeric_limits<std::int64_t>::max() - exp) {
-                coarse_stop_ms = query.stop_ms + exp;
-            } else {
-                coarse_stop_ms = std::numeric_limits<std::int64_t>::max();
-            }
-        }
-
-        const auto start_min =
-            query.range_mode == optionx::TimeRangeMode::NONE
-                ? std::numeric_limits<std::int32_t>::min()
-                : detail::timestamp_ms_to_unix_minutes(coarse_start_ms);
-        const auto stop_min =
-            query.range_mode == optionx::TimeRangeMode::NONE
-                ? std::numeric_limits<std::int32_t>::max()
-                : detail::timestamp_ms_to_unix_minutes(coarse_stop_ms);
+        // Only AUTO and positive place dates are guaranteed to use the indexed
+        // minute. There is no bound on the distance to a send, open or close.
+        using Field = optionx::TradeRecordTimeField;
+        const bool indexed = query.range_mode != optionx::TimeRangeMode::NONE &&
+            (query.time_field == Field::AUTO ||
+             (query.time_field == Field::PLACE_DATE && query.start_ms > 0));
+        const auto start_min = indexed ? detail::timestamp_ms_to_unix_minutes(query.start_ms)
+                                       : std::numeric_limits<std::int32_t>::min();
+        const auto stop_min = indexed ? detail::timestamp_ms_to_unix_minutes(query.stop_ms)
+                                      : std::numeric_limits<std::int32_t>::max();
         const auto start_key = detail::make_composite_key(start_min, 0);
         const auto stop_key = detail::make_composite_key(stop_min, 0xFFFFFFFFu);
 
+        // Terminal rows in the selected population anchor the projection,
+        // even if the caller only wants to see non-terminal rows.
+        auto selection = query;
+        if (query.fix_stale_status) {
+            selection.filter.trade_states.clear();
+            selection.filter.only_terminal = false;
+            selection.filter.only_non_terminal = false;
+        }
         auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
 
         m_records->for_each_range(start_key, stop_key, [&](const std::uint64_t&, const TradeRecord& rec) {
-            if (TradeRecordFilterMatcher::match(rec, query)) {
+            if (TradeRecordFilterMatcher::match(rec, selection)) {
                 result.records.push_back(rec);
             }
             return true;
@@ -832,7 +790,16 @@ namespace optionx::storage {
 
         // Apply stale-status correction in-memory.
         if (query.fix_stale_status) {
-            TradeRecordStatusFixer::fix_stale_statuses(result.records, query.wait_status_sec * 1000);
+            constexpr auto max_wait = std::numeric_limits<std::int64_t>::max() / 1000;
+            const auto wait = std::clamp<std::int64_t>(query.wait_status_sec, 0, max_wait);
+            TradeRecordStatusFixer::fix_stale_statuses(result.records, wait * 1000);
+            const auto& filter = query.filter;
+            if (!filter.trade_states.empty() || filter.only_terminal || filter.only_non_terminal) {
+                auto& rows = result.records;
+                rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const TradeRecord& rec) {
+                    return !TradeRecordFilterMatcher::match(rec, query);
+                }), rows.end());
+            }
         }
 
         // Sort by the user-selected timestamp.
@@ -901,7 +868,8 @@ namespace optionx::storage {
         }
 
         const auto record = m_records->find(*composite_opt, txn);
-        if (record && record->unique_id > 0) {
+        if (record && record->unique_id > 0 &&
+            m_uid_index->find(record->unique_id, txn) == *composite_opt) {
             m_uid_index->erase(record->unique_id, txn);
         }
         m_records->erase(*composite_opt, txn);
@@ -926,17 +894,26 @@ namespace optionx::storage {
         return TradeRecordDBStatus::SUCCESS;
     }
 
-    inline std::uint32_t TradeRecordDB::find_broker_identity_key_no_lock(
+    inline bool TradeRecordDB::resolve_broker_identity_no_lock(
         const TradeRecord& record,
+        std::uint32_t& trade_id,
         MDBX_txn* txn) const {
-        std::vector<std::pair<std::uint64_t, TradeRecord>> rows;
-        m_records->load(rows, txn);
-        for (const auto& row : rows) {
-            if (record.same_broker_identity(row.second)) {
-                return row.second.trade_id;
-            }
-        }
-        return 0;
+        // A wildcard comparison identifies candidates, not an account. Do not
+        // bind the first candidate or materialize all snapshots in memory.
+        return m_records->for_each_range(0, std::numeric_limits<std::uint64_t>::max(),
+            [&](std::uint64_t, const TradeRecord& candidate) {
+                if (!record.same_broker_identity(candidate)) return true;
+                if (trade_id != 0 || !candidate.trade_id ||
+                    record.account_id == 0 || record.account_id != candidate.account_id ||
+                    record.platform_type == PlatformType::UNKNOWN ||
+                    record.platform_type != candidate.platform_type ||
+                    record.account_type == AccountType::UNKNOWN ||
+                    record.account_type != candidate.account_type) {
+                    return false;
+                }
+                trade_id = candidate.trade_id;
+                return true;
+            }, txn);
     }
 
     inline bool TradeRecordDB::worker_running() const {
