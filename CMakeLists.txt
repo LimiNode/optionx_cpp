@@ -1136,6 +1136,7 @@ if(OPTIONX_BUILD_TESTS)
         simulator_market_data_consumer_test
         simulator_api_contract_test
         simulator_api_consumer_test
+        simulator_data_consumer_test
     )
     if(OPTIONX_LIGHTWEIGHT_BRIDGE_SMOKE_TESTS)
         list(APPEND OPTIONX_LIGHTWEIGHT_TESTS

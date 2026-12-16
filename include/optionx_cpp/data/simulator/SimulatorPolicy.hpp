@@ -1,9 +1,9 @@
 #pragma once
-#ifndef OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
-#define OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
+#ifndef OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED
+#define OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED
 
 /// \file SimulatorPolicy.hpp
-/// \brief Deterministic, side-effect-free trading-condition rules for the simulator.
+/// \brief Public rule configuration and pure policy validation.
 
 #include <algorithm>
 #include <cstddef>
@@ -16,9 +16,9 @@
 #include <utility>
 #include <vector>
 
-namespace optionx::platforms {
+namespace optionx::platforms::simulator { class SimulatorPolicySnapshot; }
 
-    class SimulatorPolicySnapshot;
+namespace optionx {
 
     /// \brief Half-open UTC seconds-of-day window; a wrapped window crosses midnight.
     struct SimulatorTimeWindow {
@@ -264,7 +264,7 @@ namespace optionx::platforms {
         }
 
     private:
-        friend class SimulatorPolicySnapshot;
+        friend class platforms::simulator::SimulatorPolicySnapshot;
 
         SimulatorPolicyResult resolve_validated(const SimulatorPolicyRequest& request,
                                                 bool ordered) const {
@@ -369,36 +369,20 @@ namespace optionx::platforms {
         }
     };
 
-    /// \class SimulatorPolicySnapshot
-    /// \brief Owning validated policy value with no mutable configuration access.
-    class SimulatorPolicySnapshot {
-    public:
-        /// \brief Copies and validates configuration once; failure never yields a snapshot.
-        static std::optional<SimulatorPolicySnapshot> create(
-                SimulatorPolicy policy, SimulatorPolicyError* error = nullptr) {
-            const auto status = policy.validate();
-            if (error) *error = status;
-            if (status != SimulatorPolicyError::NONE) return std::nullopt;
-            std::sort(policy.rules.begin(), policy.rules.end(),
-                [](const SimulatorRule& a, const SimulatorRule& b) {
-                    return SimulatorPolicy::rule_less(&a, &b);
-                });
-            return SimulatorPolicySnapshot(std::move(policy));
-        }
+} // namespace optionx
 
-        /// \brief Resolves in O(log S + log X + R), without configuration validation.
-        SimulatorPolicyResult resolve(const SimulatorPolicyRequest& request) const {
-            return m_policy.resolve_validated(request, true);
-        }
+namespace optionx::platforms {
 
-        /// \brief Returns the frozen configuration version.
-        std::uint32_t version() const noexcept { return m_policy.version; }
-
-    private:
-        explicit SimulatorPolicySnapshot(SimulatorPolicy policy) : m_policy(std::move(policy)) {}
-        SimulatorPolicy m_policy;
-    };
+    using optionx::SimulatorTimeWindow;
+    using optionx::SimulatorExpiryRange;
+    using optionx::SimulatorRuleOverrides;
+    using optionx::SimulatorRuleSelector;
+    using optionx::SimulatorRule;
+    using optionx::SimulatorPolicyRequest;
+    using optionx::SimulatorPolicyError;
+    using optionx::SimulatorPolicyResult;
+    using optionx::SimulatorPolicy;
 
 } // namespace optionx::platforms
 
-#endif // OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
+#endif // OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED
