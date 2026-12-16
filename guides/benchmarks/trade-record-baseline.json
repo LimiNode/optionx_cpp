@@ -308,6 +308,108 @@
           "fixed_group_bytes": 236522496
         }
       ]
+    },
+    {
+      "rows": 1000000,
+      "sizeof_stats": 5631488,
+      "sizeof_meta": 344,
+      "second_array_bytes": 5529600,
+      "cases": [
+        {
+          "case": "id",
+          "returned": 1,
+          "exact": true,
+          "decoded_rows": 1,
+          "us": [94,73,71],
+          "peak_bytes": [9629696,9650176,9621504],
+          "pre_query_peak_bytes": [9560064,9580544,9551872]
+        },
+        {
+          "case": "page",
+          "returned": 20,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [2929148,2897034,3033377],
+          "peak_bytes": [1213657088,1213923328,1213575168],
+          "pre_query_peak_bytes": [9576448,9568256,9560064]
+        },
+        {
+          "case": "close",
+          "returned": 0,
+          "exact": false,
+          "decoded_rows": 172860,
+          "us": [205122,187686,162675],
+          "peak_bytes": [108359680,108425216,108351488],
+          "pre_query_peak_bytes": [9564160,9629696,9555968]
+        },
+        {
+          "case": "broker",
+          "returned": 1,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [1955241,2019970,2078850],
+          "peak_bytes": [1221627904,1221914624,1221890048],
+          "pre_query_peak_bytes": [9568256,9555968,9564160]
+        },
+        {
+          "case": "winrate",
+          "returned": 1000000,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [4491244,4027200,4193745],
+          "peak_bytes": [1431846912,1430241280,1430269952],
+          "pre_query_peak_bytes": [9572352,9576448,9564160],
+          "winrate": 0.5,
+          "drawdown": 500001,
+          "net": -500000
+        },
+        {
+          "case": "groups",
+          "returned": 1000000,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [4250423,4372962,4319345],
+          "peak_bytes": [1430147072,1430204416,1430269952],
+          "pre_query_peak_bytes": [9564160,9576448,9576448],
+          "winrate": 0.5,
+          "drawdown": 500001,
+          "net": -500000
+        },
+        {
+          "case": "clock",
+          "returned": 1000000,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [4368884,4749832,4382287],
+          "peak_bytes": [1431896064,1430126592,1430175744],
+          "pre_query_peak_bytes": [9568256,9572352,9564160],
+          "winrate": 0.5,
+          "drawdown": 500001,
+          "net": -500000
+        },
+        {
+          "case": "equity",
+          "returned": 1000000,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [4781125,4160587,3574248],
+          "peak_bytes": [1430159360,1430085632,1431875584],
+          "pre_query_peak_bytes": [9568256,9555968,9580544],
+          "winrate": 0.5,
+          "drawdown": 500001,
+          "net": -500000
+        },
+        {
+          "case": "meta",
+          "returned": 42,
+          "exact": true,
+          "decoded_rows": 1000000,
+          "us": [17606677,17227207,16802477],
+          "peak_bytes": [2038775808,2039115776,2039054336],
+          "pre_query_peak_bytes": [9560064,9551872,9564160],
+          "fixed_group_bytes": 236522496
+        }
+      ]
     }
   ]
 }

@@ -87,13 +87,9 @@ int main() {
     if (!at_placement.ok()) return 1;
     std::cout << "Records at placement millisecond: " << at_placement.records.size() << std::endl;
 
-    optionx::TradeRecordQuery week;
-    week.range_mode = optionx::TimeRangeMode::HALF_OPEN;
-    week.stop_ms = open_timestamp + 1;
-    week.start_ms = week.stop_ms - 7LL * 86400000;
-    week.fix_stale_status = false;
-    week.filter.currencies.add_include(optionx::CurrencyType::USD);
-    auto history = db.find_records(week);
+    // The closed-range convenience call works with both history revisions.
+    const auto week_start_ms = open_timestamp + 1 - 7LL * 86400000;
+    auto history = db.find_range(week_start_ms, open_timestamp);
     if (!history.ok()) {
         std::cerr << "History read failed: " << history.message << '\n';
         return 1;

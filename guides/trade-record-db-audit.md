@@ -103,7 +103,7 @@ ordered event handling. Do not sort money by placement time.
 ## Release baseline
 
 [Raw samples](benchmarks/trade-record-baseline.json) from
-[the standalone C++17 driver](../tests/benchmarks/trade_record_benchmark.cpp).
+[the standalone C++17 driver](../tests/benchmarks/trade_record_benchmark.cc).
 Windows 11 x64, GCC 15.2 MinGW `-O3 -DNDEBUG`, local SSD. Three fresh
 processes per case, one timed operation per process, median wall microseconds.
 Includes record selection and calculation, excludes opening, fixture creation,
@@ -113,7 +113,9 @@ reported separately. `decoded_rows` counts snapshot decodes predicted by the
 known keys and code path, **not** physical page reads. For all-history
 selection it is N, even with limit 20. ID lookup reads one snapshot.
 The old broker lookup loads N rows and returns the last matching identity.
-The old close scan sees no candidates at these sizes: a failure, not a speedup.
+The old close scan sees no candidates up through 100k. At 1M its coarse
+window includes 172,860 irrelevant rows. It returns 0/20 at every size:
+a failure, not a speedup.
 
 | Operation | 1k | 10k | 100k | 100k maximum peak MiB |
 |---|---:|---:|---:|---:|
@@ -127,6 +129,11 @@ The old close scan sees no candidates at these sizes: a failure, not a speedup.
 | Equity and drawdown | 4968 | 28445 | 270036 | 150.4 |
 | Full meta | 274380 | 394789 | 1717383 | 433.8 |
 
+Additional 1M run (same setup, median microseconds): ID 73, page 2,929,148,
+incorrect close 187,686, broker 2,019,970, win rate 4,193,745, groups
+4,319,345, clock 4,382,287, equity 4,160,587, full meta 17,227,207.
+Maximum full-meta peak was 1,944.7 MiB.
+
 The four basic statistics cases intentionally do the **same full work** in
 the old API. `sizeof(TradeStats)` = 5,631,488 bytes; seconds alone occupy
 5,529,600. `sizeof(TradeMetaStats)` = 344, excluding vector contents. Four
@@ -137,8 +144,11 @@ pass and one calculation per group over the same vector, not 43 MDBX scans.
 A page materializes and sorts all matches before slicing. Profile exact close
 scans against real latency requirements before adding a secondary index.
 
-Reproduce with `OPTIONX_BUILD_TESTS=ON` and build `trade_record_benchmark` in
-Release. In a **fresh** scratch working directory run `trade_record_benchmark
+The baseline driver is deliberately archived as `.cc` outside automatic
+test discovery: do not port its old DTOs or use it to time a new schema.
+Build the [original benchmark target](https://github.com/LimiNode/optionx_cpp/tree/fb50d52067631742978501b8f10eb2b697a1cb79)
+with `OPTIONX_BUILD_TESTS=ON` in Release (same library as `84b8b2de`).
+Alternatively compile the archived source against that version. In a **fresh** scratch working directory run `trade_record_benchmark
 prepare 1000` then invoke the executable separately with `id`, `broker`,
 `page`, `close`, `winrate`, `groups`, `clock`, `equity` and `meta` instead of
 `prepare`. Repeat for 10000 and 100000 (optionally 1000000). Only synthetic
