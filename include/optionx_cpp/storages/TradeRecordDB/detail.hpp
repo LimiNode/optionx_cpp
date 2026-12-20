@@ -23,7 +23,8 @@ namespace optionx::storage::detail {
             using Value = std::decay_t<decltype(lhs)>;
             return lhs != Value{} && rhs != Value{} && lhs != rhs;
         };
-        return conflict(a.account_id, b.account_id) || conflict(a.signal_id, b.signal_id) ||
+        return (a.unique_id > 0 && b.unique_id > 0 && a.unique_id != b.unique_id) ||
+               conflict(a.account_id, b.account_id) || conflict(a.signal_id, b.signal_id) ||
                conflict(a.platform_type, b.platform_type) || conflict(a.account_type, b.account_type) ||
                conflict(a.option_id, b.option_id) || conflict(a.option_hash, b.option_hash) ||
                conflict(a.unique_hash, b.unique_hash) || conflict(a.symbol, b.symbol) ||

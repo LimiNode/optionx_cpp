@@ -584,7 +584,7 @@ namespace optionx::storage {
             !resolve_broker_identity_no_lock(record, selected_trade_id, txn)) {
             return detail::write_error(
                 TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
-                "Broker identity is ambiguous or incomplete; supply trade_id");
+                "Broker identity is ambiguous, incomplete or conflicts with trade evidence; supply trade_id");
         }
 
         if (selected_trade_id == 0) {
@@ -596,8 +596,6 @@ namespace optionx::storage {
                     "TradeRecordDB could not reserve a trade_id");
             }
         }
-        record.trade_id = selected_trade_id;
-
         const auto existing_composite_opt = m_trade_id_index->find(selected_trade_id, txn);
         const auto ts_ms = detail::selected_timestamp_ms(record);
         const auto unix_minutes = detail::timestamp_ms_to_unix_minutes(ts_ms);
@@ -630,6 +628,8 @@ namespace optionx::storage {
             }
         }
 
+        // A rejected write must not expose an ID from a rolled-back reservation.
+        record.trade_id = selected_trade_id;
         m_records->insert_or_assign(new_composite_key, record, txn);
         if (record.unique_id > 0) {
             m_uid_index->insert_or_assign(record.unique_id, new_composite_key, txn);
@@ -871,7 +871,8 @@ namespace optionx::storage {
                     record.platform_type == PlatformType::UNKNOWN ||
                     record.platform_type != candidate.platform_type ||
                     record.account_type == AccountType::UNKNOWN ||
-                    record.account_type != candidate.account_type) {
+                    record.account_type != candidate.account_type ||
+                    detail::conflicting_correlation(record, candidate)) {
                     return false;
                 }
                 trade_id = candidate.trade_id;

@@ -281,6 +281,30 @@ TEST(TradeRecordStatusFixerTest, MarksStaleAsCheckError) {
     EXPECT_EQ(records[1].trade_state, optionx::TradeState::CHECK_ERROR);
 }
 
+TEST(TradeRecordStatusFixerTest, ClassicExpiryTakesPriorityOverShorterDuration) {
+    using State = optionx::TradeState;
+    TradeRecord pending;
+    pending.option_type = optionx::OptionType::CLASSIC;
+    pending.trade_state = State::IN_PROGRESS;
+    pending.open_date = 1712345600125;
+    pending.duration = 60;
+    pending.close_date = pending.open_date + 600000;
+    TradeRecord terminal;
+    terminal.trade_state = State::WIN;
+    terminal.close_date = pending.open_date + 120000;
+    std::vector<TradeRecord> rows{pending, pending, terminal};
+    rows[1].close_date = 0;
+    TradeRecordStatusFixer::fix_stale_statuses(rows, 30000);
+    EXPECT_EQ(rows[0].trade_state, State::IN_PROGRESS);
+    EXPECT_EQ(rows[1].trade_state, State::CHECK_ERROR);
+    rows.back().close_date = pending.close_date + 30000;
+    TradeRecordStatusFixer::fix_stale_statuses(rows, 30000);
+    EXPECT_EQ(rows[0].trade_state, State::IN_PROGRESS);
+    ++rows.back().close_date;
+    TradeRecordStatusFixer::fix_stale_statuses(rows, 30000);
+    EXPECT_EQ(rows[0].trade_state, State::CHECK_ERROR);
+}
+
 TEST(TradeRecordStatusFixerTest, CallbackResolvesStaleTrade) {
     std::vector<TradeRecord> records;
     records.push_back(make_win_record(1, 0, 10.0, 8.2, "EURUSD", optionx::TradeState::WIN));

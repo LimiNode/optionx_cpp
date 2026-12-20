@@ -248,6 +248,47 @@ TEST(TradeRecordDBTest, OccupiedSuffixRejectsInsertionAndMoveAtomically) {
     EXPECT_EQ(db.get_trade_id(), second.trade_id + 2);
 }
 
+TEST(TradeRecordDBTest, InvalidJsonImportCannotExhaustThePersistentTradeSequence) {
+    const auto config = make_config("trade_id_rejected_import");
+    {
+        TradeRecordDB db(config);
+        auto original = make_record(11, 1712345600125);
+        original.trade_id = 77;
+        ASSERT_TRUE(db.write(original).ok());
+        nlohmann::json document = optionx::TradeRequest{};
+        document["unique_id"] = 12;
+        document["trade_id"] = -1;
+        const auto import = [&] {
+            return db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        };
+        EXPECT_THROW(import(), nlohmann::json::exception);
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_FALSE(db.find_by_uid(12).found);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+    EXPECT_EQ(reopened.count(), 1u);
+    EXPECT_FALSE(reopened.find_by_trade_id((std::numeric_limits<optionx::TradeId>::max)()).found);
+}
+
+TEST(TradeRecordDBTest, GenuineMaximumJsonIdStillExhaustsThePersistentSequence) {
+    const auto config = make_config("trade_id_maximum_import");
+    constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
+    {
+        TradeRecordDB db(config);
+        nlohmann::json document = optionx::TradeRequest{};
+        document["trade_id"] = nlohmann::json::parse("18446744073709551615");
+        const auto result = db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        ASSERT_TRUE(result.ok()) << result.message;
+        EXPECT_EQ(result.record.trade_id, last);
+        EXPECT_EQ(db.get_trade_id(), 0u);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_TRUE(reopened.find_by_trade_id(last).found);
+    EXPECT_EQ(reopened.get_trade_id(), 0u);
+}
+
 TEST(TradeRecordDBTest, ExhaustionPersistsWithoutRecyclingOrSignedTruncation) {
     const auto config = make_config("trade_id_exhaustion");
     constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
@@ -269,6 +310,46 @@ TEST(TradeRecordDBTest, ExhaustionPersistsWithoutRecyclingOrSignedTruncation) {
     ASSERT_TRUE(db.write(record).ok());
     EXPECT_EQ(db.find_by_trade_id(last).record.unique_id, 11);
     EXPECT_EQ(db.get_trade_id(), 0u);
+}
+
+TEST(TradeRecordDBTest, FailedUpsertNeverPublishesAProvisionalId) {
+    const auto config = make_config("trade_id_provisional");
+    const auto ts = 1712345600125LL;
+    constexpr auto high = optionx::TradeId{1} << 32;
+    {
+        TradeRecordDB db(config);
+        auto occupied = make_record(11, ts, 0, "");
+        occupied.trade_id = 1;
+        ASSERT_TRUE(db.write(occupied).ok());
+        occupied.trade_id = high;
+        occupied.unique_id = 12;
+        ASSERT_TRUE(db.write(occupied).ok());
+        auto input = make_record(13, ts, 0, "");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto failed = db.upsert(input);
+            EXPECT_EQ(failed.status, TradeRecordDBStatus::CONFLICT);
+            EXPECT_EQ(failed.record.trade_id, 0u);
+            EXPECT_EQ(failed.record.unique_id, 13);
+        }
+        bool called = false;
+        ASSERT_EQ(db.enqueue_upsert(input, [&](optionx::storage::TradeRecordDBWriteResult result) {
+            called = true;
+            EXPECT_EQ(result.status, TradeRecordDBStatus::CONFLICT);
+            EXPECT_EQ(result.record.trade_id, 0u);
+        }), TradeRecordDBStatus::SUCCESS);
+        db.process();
+        EXPECT_TRUE(called);
+        input.trade_id = high + 1;
+        const auto explicit_id = db.upsert(input);
+        EXPECT_EQ(explicit_id.status, TradeRecordDBStatus::CONFLICT);
+        EXPECT_EQ(explicit_id.record.trade_id, input.trade_id);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_EQ(reopened.count(), 2u);
+    EXPECT_EQ(reopened.find_by_uid(11).record.trade_id, 1u);
+    EXPECT_EQ(reopened.find_by_uid(12).record.trade_id, high);
+    EXPECT_FALSE(reopened.find_by_uid(13).found);
+    EXPECT_EQ(reopened.get_trade_id(), high + 1);
 }
 
 TEST(TradeRecordDBTest, BatchCommitsNormalizedSnapshotsAndSeesOwnWrites) {
@@ -335,6 +416,37 @@ TEST(TradeRecordDBTest, FailedLastRowRollsBackIdsIndexesAndPriorUpdates) {
     EXPECT_EQ(db.get_trade_id(), 18u);
 }
 
+TEST(TradeRecordDBTest, BrokerConflictOnSecondRowRollsBackFirstReservationAndIndexes) {
+    const auto config = make_config("trade_batch_broker_conflict");
+    auto original = make_record(11, 1712345600125, 402, "");
+    original.trade_id = 77;
+    original.signal_id = 99;
+    original.profit = 8;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        auto first = make_record(13, original.place_date, 403, "");
+        first.signal_id = original.signal_id;
+        auto conflict = original;
+        conflict.trade_id = 0;
+        conflict.unique_id = 12;
+        conflict.signal_id = 100;
+        conflict.order_type = optionx::OrderType::SELL;
+        conflict.profit = -10;
+        const auto result = db.upsert_batch({first, conflict});
+        EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        EXPECT_TRUE(result.records.empty());
+        EXPECT_EQ(db.count(), 1u);
+    }
+    TradeRecordDB db(config);
+    EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+    EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+    EXPECT_FALSE(db.find_by_uid(12).found);
+    EXPECT_FALSE(db.find_by_uid(13).found);
+    EXPECT_FALSE(db.find_by_trade_id(78).found);
+    EXPECT_EQ(db.get_trade_id(), 78u);
+}
+
 TEST(TradeRecordDBTest, BatchSerializesConcurrentAllocations) {
     TradeRecordDB db(make_config("trade_batch_thread"));
     std::vector<std::thread> writers;
@@ -398,6 +510,36 @@ TEST(TradeRecordDBTest, FlatPredicatesIntersectAndExclusionsTakePriority) {
     EXPECT_EQ(db.find_records(q).records.size(), 1u);
     f.excluded_signal_ids = {a.signal_id};
     EXPECT_TRUE(db.find_records(q).records.empty());
+}
+
+TEST(TradeRecordDBTest, EitherBalanceBoundRequiresAKnownCloseBalance) {
+    TradeRecordDB db(make_config("trade_balance_presence"));
+    TradeRecord missing;
+    missing.trade_id = 1;
+    missing.place_date = 1712345600125;
+    missing.set_open_balance(0.0);
+    auto zero = missing;
+    zero.trade_id = 2;
+    zero.set_close_balance(0.0);
+    auto positive = zero;
+    positive.trade_id = 3;
+    positive.set_close_balance(10.0);
+    ASSERT_TRUE(db.upsert_batch({missing, zero, positive}).ok());
+    optionx::TradeRecordQuery page;
+    const auto expect_ids = [&](std::vector<optionx::TradeId> ids) {
+        const auto result = db.find_records(page);
+        ASSERT_TRUE(result.ok()) << result.message;
+        std::vector<optionx::TradeId> actual;
+        for (const auto& row : result.records) actual.push_back(row.trade_id);
+        EXPECT_EQ(actual, ids);
+    };
+    expect_ids({1, 2, 3});
+    page.selection.filter.min_balance = 0;
+    expect_ids({2, 3});
+    page.selection.filter.max_balance = 0;
+    expect_ids({2});
+    page.selection.filter.min_balance.reset();
+    expect_ids({2});
 }
 
 TEST(TradeRecordDBTest, LocalSelectionDefaultsAndMissingTimeAreExplicit) {
@@ -625,6 +767,62 @@ TEST(TradeRecordDBTest, CorrelationConflictCannotReplaceAnotherLegOfSameSignal) 
     EXPECT_EQ(both.records[1].trade_id, 11u);
 }
 
+TEST(TradeRecordDBTest, BrokerFallbackRejectsContradictoryEvidenceBeforeWriting) {
+    const auto config = make_config("trade_record_db_broker_conflict");
+    auto original = make_record(11, 1712345600125, 402, "");
+    original.trade_id = 77;
+    original.signal_id = 99;
+    original.trade_state = optionx::TradeState::WIN;
+    original.profit = 8;
+    const auto verify = [&](TradeRecordDB& db) {
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_EQ(db.find_by_uid(12).status, TradeRecordDBStatus::NOT_FOUND);
+    };
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        auto incoming = original;
+        incoming.trade_id = 0;
+        incoming.unique_id = 0; // Force broker lookup even for the signal-only conflict.
+        incoming.profit = -10;
+        incoming.trade_state = optionx::TradeState::LOSS;
+        auto other = incoming;
+        other.unique_id = 12;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.signal_id = 100;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.order_type = optionx::OrderType::SELL;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.unique_hash = "different-request";
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+
+        incoming.unique_id = 12;
+        incoming.signal_id = 100;
+        incoming.order_type = optionx::OrderType::SELL;
+        bool called = false;
+        ASSERT_EQ(db.enqueue_upsert(incoming, [&](optionx::storage::TradeRecordDBWriteResult result) {
+            called = true;
+            EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        }), TradeRecordDBStatus::SUCCESS);
+        EXPECT_FALSE(called);
+        db.process();
+        EXPECT_TRUE(called);
+        verify(db);
+    }
+    TradeRecordDB reopened(config);
+    verify(reopened);
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+}
+
 TEST(TradeRecordDBTest, AmbiguousBrokerMatchDoesNotSelectFirstAccount) {
     TradeRecordDB db(make_config("trade_record_db_ambiguous"));
     auto rec = make_record(0, 1712345600125);
@@ -709,6 +907,24 @@ TEST(TradeRecordDBTest, NonIndexedTimesAreExactAcrossDaysAndRangeBoundaries) {
         ASSERT_EQ(page.records.size(), 1u);
         EXPECT_EQ(page.records.front().trade_id, 10u);
     }
+}
+
+TEST(TradeRecordDBTest, ExplicitClassicCloseControlsTheProjectedStateFilter) {
+    TradeRecordDB db(make_config("trade_classic_expiry"));
+    auto pending = make_record(11, 1712345600125, 401, "");
+    pending.close_date = pending.open_date + 600000;
+    auto anchor = make_record(12, pending.open_date + 60000, 402, "");
+    anchor.trade_state = optionx::TradeState::WIN;
+    ASSERT_TRUE(db.upsert_batch({pending, anchor}).ok());
+    optionx::TradeRecordQuery query;
+    query.selection.fix_stale_status = true;
+    query.selection.wait_status_sec = 30;
+    query.selection.filter.trade_states = {optionx::TradeState::IN_PROGRESS};
+    const auto result = db.find_records(query);
+    ASSERT_TRUE(result.ok()) << result.message;
+    ASSERT_EQ(result.records.size(), 1u);
+    EXPECT_EQ(result.records.front().unique_id, 11);
+    EXPECT_EQ(db.find_by_uid(11).record.trade_state, optionx::TradeState::IN_PROGRESS);
 }
 
 TEST(TradeRecordDBTest, ProjectedStaleStatusObeysStatePredicatesBeforePaging) {
@@ -806,7 +1022,9 @@ TEST(TradeRecordDBTest, BrokerIdentityUpdatesExistingTimestampRecord) {
     ASSERT_TRUE(db.is_open());
 
     const std::int64_t ts = 1712345600200;
-    auto original = db.upsert(make_record(0, ts, 5001, "identity-hash"));
+    auto initial = make_record(0, ts, 5001, "identity-hash");
+    initial.unique_hash.clear(); // No correlation evidence until the update.
+    auto original = db.upsert(initial);
     ASSERT_TRUE(original.ok()) << original.message;
 
     auto same_broker = make_record(77, ts, 5001, "identity-hash");
@@ -815,7 +1033,7 @@ TEST(TradeRecordDBTest, BrokerIdentityUpdatesExistingTimestampRecord) {
     ASSERT_TRUE(update.ok()) << update.message;
     EXPECT_EQ(update.record.trade_id, original.record.trade_id);
     EXPECT_EQ(db.count(), 1u);
-    ASSERT_TRUE(db.find_by_uid(77).ok());
+    EXPECT_EQ(db.find_by_uid(77).record.trade_id, original.record.trade_id);
     EXPECT_DOUBLE_EQ(db.find_by_trade_id(original.record.trade_id).record.profit, -15.0);
 }
 
