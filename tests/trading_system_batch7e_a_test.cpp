@@ -567,6 +567,27 @@ TEST(TradingSystemBatch7EA, LookupCollisionOnSecondConsumerRollsBackFirstConsume
     EXPECT_TRUE(s.pending_notifications("export.v1").values.empty());
     EXPECT_EQ(s.notification(id).kind, Kind::STORAGE_ERROR);
 }
+TEST(TradingSystemBatch7EA, PhysicalEnvelopeRequiresPositiveIntegerTradeIds) {
+    Database db;
+    ts::TradingSystemStorage s(db.config());
+    seed(s);
+    enable(s);
+    settle(s);
+    const auto original = s.pending_notifications("history.v1").values.at(0).document;
+    for (const auto* token : {"-1", "0", "false", "1.5", "18446744073709551616"}) {
+        SCOPED_TRACE(token);
+        const auto id = nlohmann::json::parse(token);
+        auto d = original;
+        d["payload"]["physical_trade"]["trade_id"] = id;
+        refresh_payload(d);
+        EXPECT_THROW(n::parse(d.dump()), std::exception);
+        d = original;
+        d["payload"]["settlement"]["settlement"]["trade_id"] = id;
+        refresh_payload(d);
+        EXPECT_THROW(n::parse(d.dump()), std::exception);
+    }
+}
+
 TEST(TradingSystemBatch7EA, CodecRejectsNegativeFieldsFloatsAndInvalidUtf8) {
     Database db; ts::TradingSystemStorage s(db.config()); seed(s); enable(s); settle(s);
     const auto original = s.pending_notifications("history.v1").values.at(0).document;

@@ -248,6 +248,47 @@ TEST(TradeRecordDBTest, OccupiedSuffixRejectsInsertionAndMoveAtomically) {
     EXPECT_EQ(db.get_trade_id(), second.trade_id + 2);
 }
 
+TEST(TradeRecordDBTest, InvalidJsonImportCannotExhaustThePersistentTradeSequence) {
+    const auto config = make_config("trade_id_rejected_import");
+    {
+        TradeRecordDB db(config);
+        auto original = make_record(11, 1712345600125);
+        original.trade_id = 77;
+        ASSERT_TRUE(db.write(original).ok());
+        nlohmann::json document = optionx::TradeRequest{};
+        document["unique_id"] = 12;
+        document["trade_id"] = -1;
+        const auto import = [&] {
+            return db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        };
+        EXPECT_THROW(import(), nlohmann::json::exception);
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_FALSE(db.find_by_uid(12).found);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+    EXPECT_EQ(reopened.count(), 1u);
+    EXPECT_FALSE(reopened.find_by_trade_id((std::numeric_limits<optionx::TradeId>::max)()).found);
+}
+
+TEST(TradeRecordDBTest, GenuineMaximumJsonIdStillExhaustsThePersistentSequence) {
+    const auto config = make_config("trade_id_maximum_import");
+    constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
+    {
+        TradeRecordDB db(config);
+        nlohmann::json document = optionx::TradeRequest{};
+        document["trade_id"] = nlohmann::json::parse("18446744073709551615");
+        const auto result = db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        ASSERT_TRUE(result.ok()) << result.message;
+        EXPECT_EQ(result.record.trade_id, last);
+        EXPECT_EQ(db.get_trade_id(), 0u);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_TRUE(reopened.find_by_trade_id(last).found);
+    EXPECT_EQ(reopened.get_trade_id(), 0u);
+}
+
 TEST(TradeRecordDBTest, ExhaustionPersistsWithoutRecyclingOrSignedTruncation) {
     const auto config = make_config("trade_id_exhaustion");
     constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
@@ -726,6 +767,62 @@ TEST(TradeRecordDBTest, CorrelationConflictCannotReplaceAnotherLegOfSameSignal) 
     EXPECT_EQ(both.records[1].trade_id, 11u);
 }
 
+TEST(TradeRecordDBTest, BrokerFallbackRejectsContradictoryEvidenceBeforeWriting) {
+    const auto config = make_config("trade_record_db_broker_conflict");
+    auto original = make_record(11, 1712345600125, 402, "");
+    original.trade_id = 77;
+    original.signal_id = 99;
+    original.trade_state = optionx::TradeState::WIN;
+    original.profit = 8;
+    const auto verify = [&](TradeRecordDB& db) {
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_EQ(db.find_by_uid(12).status, TradeRecordDBStatus::NOT_FOUND);
+    };
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        auto incoming = original;
+        incoming.trade_id = 0;
+        incoming.unique_id = 0; // Force broker lookup even for the signal-only conflict.
+        incoming.profit = -10;
+        incoming.trade_state = optionx::TradeState::LOSS;
+        auto other = incoming;
+        other.unique_id = 12;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.signal_id = 100;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.order_type = optionx::OrderType::SELL;
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+        other = incoming;
+        other.unique_hash = "different-request";
+        EXPECT_EQ(db.upsert(other).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        verify(db);
+
+        incoming.unique_id = 12;
+        incoming.signal_id = 100;
+        incoming.order_type = optionx::OrderType::SELL;
+        bool called = false;
+        ASSERT_EQ(db.enqueue_upsert(incoming, [&](optionx::storage::TradeRecordDBWriteResult result) {
+            called = true;
+            EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        }), TradeRecordDBStatus::SUCCESS);
+        EXPECT_FALSE(called);
+        db.process();
+        EXPECT_TRUE(called);
+        verify(db);
+    }
+    TradeRecordDB reopened(config);
+    verify(reopened);
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+}
+
 TEST(TradeRecordDBTest, AmbiguousBrokerMatchDoesNotSelectFirstAccount) {
     TradeRecordDB db(make_config("trade_record_db_ambiguous"));
     auto rec = make_record(0, 1712345600125);
@@ -925,7 +1022,9 @@ TEST(TradeRecordDBTest, BrokerIdentityUpdatesExistingTimestampRecord) {
     ASSERT_TRUE(db.is_open());
 
     const std::int64_t ts = 1712345600200;
-    auto original = db.upsert(make_record(0, ts, 5001, "identity-hash"));
+    auto initial = make_record(0, ts, 5001, "identity-hash");
+    initial.unique_hash.clear(); // No correlation evidence until the update.
+    auto original = db.upsert(initial);
     ASSERT_TRUE(original.ok()) << original.message;
 
     auto same_broker = make_record(77, ts, 5001, "identity-hash");
@@ -934,7 +1033,7 @@ TEST(TradeRecordDBTest, BrokerIdentityUpdatesExistingTimestampRecord) {
     ASSERT_TRUE(update.ok()) << update.message;
     EXPECT_EQ(update.record.trade_id, original.record.trade_id);
     EXPECT_EQ(db.count(), 1u);
-    ASSERT_TRUE(db.find_by_uid(77).ok());
+    EXPECT_EQ(db.find_by_uid(77).record.trade_id, original.record.trade_id);
     EXPECT_DOUBLE_EQ(db.find_by_trade_id(original.record.trade_id).record.profit, -15.0);
 }
 

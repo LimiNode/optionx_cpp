@@ -35,6 +35,7 @@
 #include "trading/types.hpp"
 #include "trading/enums.hpp"
 #include "trading/SpreadPack.hpp"
+#include "trading/TradeIdJson.hpp"
 #include "trading/TradeResult.hpp"
 #include "trading/TradeResultQuery.hpp"
 #include "trading/TradeRecordTimeRange.hpp"
@@ -45,6 +46,7 @@
 #include "trading/ITradeDecisionParams.hpp"
 #include "trading/TradeSignal.hpp"
 #include "trading/SignalRecord.hpp"
+#undef OPTIONX_DEFINE_TRADE_ID_JSON
 #include "trading/TradeRecord.hpp"
 #include "trading/TradeRecordFilter.hpp"
 #include "trading/TradeRecordSelection.hpp"

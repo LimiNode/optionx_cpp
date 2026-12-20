@@ -651,7 +651,8 @@ Range rules:
 classic options это фиксированное `TradeRequest::expiry_time`, известное до
 открытия сделки. Для sprint options close time зависит от фактического
 `open_date`, поэтому обычно становится известным после открытия как
-`open_date + duration`.
+`open_date + duration`. При проверке устаревшего статуса CLASSIC известный
+`close_date` имеет приоритет; длительность используется только при его отсутствии.
 
 Trade statistics ordering:
 
@@ -712,7 +713,10 @@ Use distinct UIDs or leave them zero for multiple trades of one `signal_id`.
 Conflicting UID ownership and ambiguous broker matches are errors, never
 instructions to replace the first candidate. Prefer explicit `trade_id` for
 updates. The broker fallback requires matching account, platform and account
-type. Use `find_records` rather than the vector convenience function whenever
+type. An inferred match also rejects contradictory known request or trade
+fields (including two different positive UIDs, signal IDs or directions).
+A compatible update can supply a previously unknown UID. Use `find_records`
+rather than the vector convenience function whenever
 the distinction between an empty selection and a read failure matters.
 
 Storage services share common operation result DTOs:

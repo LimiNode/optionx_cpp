@@ -32,6 +32,16 @@ signal links, ID callbacks, statistic ordering and receipt lookups now
 preserve full IDs. Use integer-capable JSON consumers; do not round-trip
 through binary64. The file bridge keeps decimal strings.
 
+JSON input requires an integer token in `[0, UINT64_MAX]`. Negative numbers,
+fractions, floating representations (including `1.0`), booleans, strings,
+null and overflowing literals are rejected before assigning DTO fields.
+`TradeRequest`, `TradeResult` and `TradeResultQuery` allow zero for an
+unassigned local ID. `SignalRecord::trade_ids` is an array of positive IDs
+(possibly empty); physical journal facts, roster links and physical
+notifications also require positive IDs. Handle a JSON exception before
+calling `upsert`. A genuine imported `UINT64_MAX` is valid and permanently
+exhausts automatic allocation; rejected inputs do not reserve anything.
+
 The suffix can be zero. Different IDs separated by a multiple of 2^32
 can share a suffix in different minutes. Within the same minute, both
 insert and move check the destination and current full ID in the same
