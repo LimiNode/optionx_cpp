@@ -568,7 +568,7 @@ namespace optionx::storage {
             !resolve_broker_identity_no_lock(record, selected_trade_id, txn)) {
             return detail::write_error(
                 TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
-                "Broker identity is ambiguous or incomplete; supply trade_id");
+                "Broker identity is ambiguous, incomplete or conflicts with trade evidence; supply trade_id");
         }
 
         if (selected_trade_id == 0) {
@@ -908,7 +908,8 @@ namespace optionx::storage {
                     record.platform_type == PlatformType::UNKNOWN ||
                     record.platform_type != candidate.platform_type ||
                     record.account_type == AccountType::UNKNOWN ||
-                    record.account_type != candidate.account_type) {
+                    record.account_type != candidate.account_type ||
+                    detail::conflicting_correlation(record, candidate)) {
                     return false;
                 }
                 trade_id = candidate.trade_id;
