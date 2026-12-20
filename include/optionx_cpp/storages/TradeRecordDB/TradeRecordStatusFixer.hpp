@@ -68,7 +68,8 @@ namespace optionx::storage {
                 bool should_check_error = false;
                 if (rec.close_date > 0 && rec.close_date < stale_border) {
                     should_check_error = true;
-                } else if (rec.open_date > 0 && rec.duration > 0 &&
+                } else if ((rec.option_type != OptionType::CLASSIC || rec.close_date <= 0) &&
+                           rec.open_date > 0 && rec.duration > 0 &&
                            static_cast<std::int64_t>(rec.duration) * 1000 < stale_border - rec.open_date) {
                     should_check_error = true;
                 }
