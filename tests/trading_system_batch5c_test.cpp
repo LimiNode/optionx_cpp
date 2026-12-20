@@ -235,6 +235,37 @@ void record_physical_evidence(
     ASSERT_EQ(unit.commit().kind, ts::StorageResultKind::APPLIED);
 }
 
+TEST(TradingSystemBatch5C, DurablePhysicalIdentitiesRejectLossyJsonNumbers) {
+    auto encoded_roster = ts::detail::roster_to_json(roster());
+    auto physical = ts::detail::physical_trade_to_json(physical_trade());
+    auto settlement = ts::detail::settlement_to_json(terminal_settlement());
+    nlohmann::json operation = ts::ExecutionOperationRecord{};
+    for (const auto* text : {"-1", "0", "1.75", "true", "18446744073709551616"}) {
+        SCOPED_TRACE(text);
+        const auto id = nlohmann::json::parse(text);
+        operation["trade_id"] = physical["trade_id"] = settlement["trade_id"] = id;
+        EXPECT_THROW(operation.get<ts::ExecutionOperationRecord>(), std::exception);
+        EXPECT_THROW(ts::detail::physical_trade_from_json(physical), std::exception);
+        EXPECT_THROW(ts::detail::settlement_from_json(settlement), std::exception);
+        auto invalid = encoded_roster;
+        invalid["members"][0]["trade_id"] = id;
+        EXPECT_THROW(ts::detail::roster_from_json(invalid), std::exception);
+        invalid = encoded_roster;
+        invalid["reservation_bindings"][0]["trade_id"] = id;
+        EXPECT_THROW(ts::detail::roster_from_json(invalid), std::exception);
+    }
+    constexpr auto last = (std::numeric_limits<std::uint64_t>::max)();
+    operation["trade_id"] = physical["trade_id"] = settlement["trade_id"] = last;
+    encoded_roster["members"][0]["trade_id"] = last;
+    encoded_roster["reservation_bindings"][0]["trade_id"] = last;
+    EXPECT_EQ(operation.get<ts::ExecutionOperationRecord>().trade_id, last);
+    EXPECT_EQ(ts::detail::physical_trade_from_json(physical).trade_id, last);
+    EXPECT_EQ(ts::detail::settlement_from_json(settlement).trade_id, last);
+    const auto group = ts::detail::roster_from_json(encoded_roster);
+    EXPECT_EQ(group.members.at(0).trade_id, last);
+    EXPECT_EQ(group.reservation_bindings.at(0).trade_id, last);
+}
+
 TEST(TradingSystemBatch5C, PreparationRequiresAuthoritativeRiskAdmission) {
     TestDatabase database;
     ts::FakeExecutionClock clock(1000);

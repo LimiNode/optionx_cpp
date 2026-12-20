@@ -280,8 +280,8 @@ namespace optionx {
             return record;
         }
 
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE(
-            SignalRecord,
+        OPTIONX_DEFINE_TRADE_ID_JSON(
+            SignalRecord, validate_links,
             signal_id,
             bridge_id,
             unique_id,

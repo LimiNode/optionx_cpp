@@ -28,8 +28,8 @@ namespace optionx {
             return option_id > 0 || !option_hash.empty();
         }
 
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE(
-            TradeResultQuery,
+        OPTIONX_DEFINE_TRADE_ID_JSON(
+            TradeResultQuery, validate_scalar,
             trade_id,
             option_id,
             option_hash,

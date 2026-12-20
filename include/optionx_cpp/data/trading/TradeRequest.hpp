@@ -128,8 +128,8 @@ namespace optionx {
         virtual ~TradeRequest() = default;
 
         /// \brief Defines the JSON serialization format for `TradeRequest`.
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE(
-            TradeRequest,
+        OPTIONX_DEFINE_TRADE_ID_JSON(
+            TradeRequest, validate_scalar,
             symbol,
             signal_name,
             user_data,

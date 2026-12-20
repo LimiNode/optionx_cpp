@@ -248,6 +248,47 @@ TEST(TradeRecordDBTest, OccupiedSuffixRejectsInsertionAndMoveAtomically) {
     EXPECT_EQ(db.get_trade_id(), second.trade_id + 2);
 }
 
+TEST(TradeRecordDBTest, InvalidJsonImportCannotExhaustThePersistentTradeSequence) {
+    const auto config = make_config("trade_id_rejected_import");
+    {
+        TradeRecordDB db(config);
+        auto original = make_record(11, 1712345600125);
+        original.trade_id = 77;
+        ASSERT_TRUE(db.write(original).ok());
+        nlohmann::json document = optionx::TradeRequest{};
+        document["unique_id"] = 12;
+        document["trade_id"] = -1;
+        const auto import = [&] {
+            return db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        };
+        EXPECT_THROW(import(), nlohmann::json::exception);
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_FALSE(db.find_by_uid(12).found);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+    EXPECT_EQ(reopened.count(), 1u);
+    EXPECT_FALSE(reopened.find_by_trade_id((std::numeric_limits<optionx::TradeId>::max)()).found);
+}
+
+TEST(TradeRecordDBTest, GenuineMaximumJsonIdStillExhaustsThePersistentSequence) {
+    const auto config = make_config("trade_id_maximum_import");
+    constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();
+    {
+        TradeRecordDB db(config);
+        nlohmann::json document = optionx::TradeRequest{};
+        document["trade_id"] = nlohmann::json::parse("18446744073709551615");
+        const auto result = db.upsert(TradeRecord::from_trade(document.get<optionx::TradeRequest>()));
+        ASSERT_TRUE(result.ok()) << result.message;
+        EXPECT_EQ(result.record.trade_id, last);
+        EXPECT_EQ(db.get_trade_id(), 0u);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_TRUE(reopened.find_by_trade_id(last).found);
+    EXPECT_EQ(reopened.get_trade_id(), 0u);
+}
+
 TEST(TradeRecordDBTest, ExhaustionPersistsWithoutRecyclingOrSignedTruncation) {
     const auto config = make_config("trade_id_exhaustion");
     constexpr auto last = (std::numeric_limits<optionx::TradeId>::max)();

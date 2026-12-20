@@ -232,6 +232,77 @@ TEST(TradeRecordSerializationTest, KeepsAllBitsInJsonAndBinaryCarriers) {
         optionx::TradeRecord::from_bytes(bytes.data(), bytes.size()), record);
 }
 
+TEST(TradeRecordSerializationTest, JsonTradeIdsRequireExactIntegersBeforeAssignment) {
+    using Json = nlohmann::json;
+    const auto check_scalar = [](auto dto) {
+        using Dto = decltype(dto);
+        Json document = dto;
+        for (const auto* token : {"-1", "-0.5", "1.75", "1.0", "1e2", "true", "false",
+                                  "null", "\"123\"", "18446744073709551616", "[]", "{}"}) {
+            SCOPED_TRACE(token);
+            document["trade_id"] = Json::parse(token);
+            dto.trade_id = 17;
+            EXPECT_THROW(document.get_to(dto), Json::exception);
+            EXPECT_EQ(dto.trade_id, 17u);
+        }
+        for (const optionx::TradeId id : {0ULL, 4294967295ULL, 4294967296ULL,
+                                          9007199254741009ULL, 18446744073709551615ULL}) {
+            document["trade_id"] = Json::parse(std::to_string(id));
+            EXPECT_EQ(document.get<Dto>().trade_id, id);
+        }
+        document["trade_id"] = std::int64_t{42};
+        EXPECT_EQ(document.get<Dto>().trade_id, 42u);
+        document.erase("trade_id");
+        EXPECT_THROW(document.get<Dto>(), Json::exception);
+    };
+    check_scalar(optionx::TradeRequest{});
+    check_scalar(optionx::TradeResult{});
+    check_scalar(optionx::TradeResultQuery{});
+}
+
+TEST(TradeRecordSerializationTest, SignalLinksRejectMissingOrLossyPhysicalIds) {
+    using Json = nlohmann::json;
+    optionx::SignalRecord signal;
+    signal.trade_ids = {42};
+    Json document = signal;
+    for (const auto* token : {"[1,-1]", "[1,0]", "[1,1.75]", "[1,true]", "[1,null]",
+                              "[1,18446744073709551616]", "[1,\"2\"]", "null", "{}", "3"}) {
+        SCOPED_TRACE(token);
+        document["trade_ids"] = Json::parse(token);
+        EXPECT_THROW(document.get_to(signal), Json::exception);
+        EXPECT_EQ(signal.trade_ids, std::vector<optionx::TradeId>{42});
+    }
+    document["trade_ids"] = Json::parse(
+        "[4294967295,4294967296,9007199254741009,18446744073709551615]");
+    EXPECT_EQ(document.get<optionx::SignalRecord>().trade_ids,
+              (std::vector<optionx::TradeId>{4294967295ULL, 4294967296ULL,
+                                              9007199254741009ULL, 18446744073709551615ULL}));
+    document["trade_ids"] = Json::array();
+    EXPECT_TRUE(document.get<optionx::SignalRecord>().trade_ids.empty());
+}
+
+TEST(TradeRecordSerializationTest, InvalidIdentityDoesNotPartiallyUpdateAnExistingDto) {
+    optionx::TradeRequest request;
+    request.symbol = "EURUSD";
+    request.trade_id = 17;
+    nlohmann::json input = request;
+    input["symbol"] = "GBPUSD";
+    input["trade_id"] = -1;
+    EXPECT_THROW(input.get_to(request), nlohmann::json::exception);
+    EXPECT_EQ(request.symbol, "EURUSD");
+    EXPECT_EQ(request.trade_id, 17u);
+
+    optionx::SignalRecord signal;
+    signal.signal_id = 99;
+    signal.trade_ids = {17};
+    input = signal;
+    input["signal_id"] = 100;
+    input["trade_ids"] = {18, 19, -1};
+    EXPECT_THROW(input.get_to(signal), nlohmann::json::exception);
+    EXPECT_EQ(signal.signal_id, 99u);
+    EXPECT_EQ(signal.trade_ids, std::vector<optionx::TradeId>{17});
+}
+
 TEST(TradeRecordSerializationTest, RejectsCorruptedPayloads) {
     const auto record = make_record();
     auto bytes = record.to_bytes();

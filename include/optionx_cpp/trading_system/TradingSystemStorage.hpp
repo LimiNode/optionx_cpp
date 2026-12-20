@@ -542,7 +542,7 @@ inline TradeSettlement settlement_from_json(const nlohmann::json& value) {
     result.settlement_id = value.value("settlement_id", SettlementId{0});
     result.intent_id = value.value("intent_id", IntentId{0});
     result.execution_group_id = value.value("execution_group_id", ExecutionGroupId{0});
-    result.trade_id = value.value("trade_id", std::uint64_t{0});
+    result.trade_id = trade_id_detail::read(value.at("trade_id"));
     result.kind = static_cast<OutcomeKind>(kind.get<int>());
     result.evidence = static_cast<ExecutionEvidence>(evidence.get<int>());
     if (value.contains("net_profit")) result.net_profit = money_from_json(value.at("net_profit"));
@@ -619,7 +619,7 @@ inline nlohmann::json physical_trade_to_json(const PhysicalTradeRecord& value) {
 }
 
 inline PhysicalTradeRecord physical_trade_from_json(const nlohmann::json& value) {
-    return {value.value("trade_id", std::uint64_t{0}), value.value("intent_id", IntentId{0}),
+    return {trade_id_detail::read(value.at("trade_id")), value.value("intent_id", IntentId{0}),
             value.value("group_id", ExecutionGroupId{0}), value.value("account_id", std::uint64_t{0}),
             value.value("risk_scope_id", std::uint64_t{0}),
             value.value("lifecycle_state", std::string{}),
@@ -709,14 +709,14 @@ inline ExecutionRosterRecord roster_from_json(const nlohmann::json& value) {
     result.expected_members = value.value("expected_members", std::uint32_t{0});
     result.schema_version = value.value("schema_version", std::uint32_t{0});
     for (const auto& item : value.value("members", nlohmann::json::array())) {
-        result.members.push_back({item.value("trade_id", std::uint64_t{0}),
+        result.members.push_back({trade_id_detail::read(item.at("trade_id")),
                                   item.value("account_id", std::uint64_t{0}),
                                   item.value("risk_scope_id", std::uint64_t{0}),
                                   money_from_json(item.value("stake", nlohmann::json::object()))});
     }
     for (const auto& item : value.value("reservation_bindings", nlohmann::json::array())) {
         result.reservation_bindings.push_back({
-            item.value("trade_id", std::uint64_t{0}),
+            trade_id_detail::read(item.at("trade_id")),
             item.value("reservation_id", std::uint64_t{0}),
             item.value("risk_scope_id", std::uint64_t{0}),
             money_from_json(item.value("stake", nlohmann::json::object())),

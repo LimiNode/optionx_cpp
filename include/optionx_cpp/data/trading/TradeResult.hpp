@@ -110,8 +110,8 @@ namespace optionx {
         virtual ~TradeResult() = default;
 
         // JSON serialization/deserialization
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE(
-            TradeResult,
+        OPTIONX_DEFINE_TRADE_ID_JSON(
+            TradeResult, validate_scalar,
             trade_id,
             error_code,
             error_desc,
