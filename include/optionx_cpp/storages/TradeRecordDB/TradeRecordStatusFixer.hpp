@@ -81,6 +81,9 @@ namespace optionx::storage {
                 (rec.trade_state != TradeState::OPEN_SUCCESS &&
                  rec.trade_state != TradeState::IN_PROGRESS &&
                  rec.trade_state != TradeState::WAITING_CLOSE)) return false;
+            if (rec.option_type == OptionType::CLASSIC && rec.close_date > 0) {
+                return rec.close_date < stale_border;
+            }
             return (rec.close_date > 0 && rec.close_date < stale_border) ||
                    (rec.open_date > 0 && rec.duration > 0 &&
                     static_cast<std::int64_t>(rec.duration) * 1000 < stale_border - rec.open_date);

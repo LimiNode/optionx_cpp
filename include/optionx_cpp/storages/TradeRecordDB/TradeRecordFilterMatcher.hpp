@@ -88,6 +88,7 @@ namespace optionx::storage {
             if (filter.max_payout && record.payout > *filter.max_payout) return false;
             if (filter.min_profit && record.profit < *filter.min_profit) return false;
             if (filter.max_profit && record.profit > *filter.max_profit) return false;
+            if ((filter.min_balance || filter.max_balance) && !record.has_close_balance()) return false;
             if (filter.min_balance && record.close_balance < *filter.min_balance) return false;
             if (filter.max_balance && record.close_balance > *filter.max_balance) return false;
 

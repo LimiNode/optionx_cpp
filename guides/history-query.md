@@ -32,6 +32,11 @@ uses a zero-based input index. Previously committed reservations are
 outside this transaction. Use explicit IDs in bulk imports; broker-only
 matching may scan the table for each row.
 
+On a rejected single `upsert`, an automatic ID is not a reservation. The
+error does not expose a provisional ID; an explicit input ID remains the
+caller's. Check `ok()` before using the written snapshot. A slot conflict
+does not skip a counter value or retry with another ID.
+
 `enqueue_upsert` and other `enqueue_*` operations return queue admission
 only. A successful enqueue can still yield a failed callback. The owner
 calls `process()` to run pending work, or `run()` to delegate DB work to a
@@ -57,13 +62,18 @@ the caller. No extra queue, thread or transaction around broker calls.
   inferred balance currency. Account IDs and signal IDs remain independent.
 - All positive lists allow every value when empty, otherwise any listed
   value. An exclusion always wins. Different dimensions combine with AND.
-  Scalar thresholds stay optional (zero is a real threshold). Clock
+  Scalar thresholds stay optional (zero is a real threshold). Either
+  `min_balance` or `max_balance` requires a known close balance. An explicit
+  zero qualifies for inclusive bounds at zero; a missing balance does not.
+  Without those bounds, missing balances do not exclude records. Clock
   predicates need a positive timestamp on that axis, not a fallback from
   another axis. An enabled equal-endpoint time-of-day window spans the day.
 - Raw facts are now the default. Set `fix_stale_status = true` to project
   stale states using the latest terminal close of the time and non-state
   population, then apply both positive and negative state predicates.
-  Two cursor passes use one snapshot. Neither updates the ledger.
+  For CLASSIC an explicit positive close time takes precedence over
+  open time plus duration. Two cursor passes use one snapshot. Neither
+  updates the ledger.
 - `write` requires an ID. Timestamp, range, day and today remain convenience
   reads over the canonical query. `find_records_vector` cannot distinguish
   errors from empty selections. Prefer `find_records` and check `ok()`.
