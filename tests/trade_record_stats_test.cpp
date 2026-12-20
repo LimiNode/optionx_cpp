@@ -1267,6 +1267,163 @@ TEST(TradeStatsQueryTest, CloseOnlyRealizesProfitWithoutInventingStakeRelease) {
     EXPECT_DOUBLE_EQ(stats.max_absolute_drawdown_free, 10.0);
 }
 
+TEST(TradeStatsQueryTest, BalancePresenceAgreesAcrossListDatabaseAndVector) {
+    TradeRecordDB db(make_config("stats_balance_presence"));
+    auto missing = make_win_record(1, 1000, 10.0, 8.0);
+    missing.flags = TradeRecord::FLAG_HAS_OPEN_BALANCE;
+    missing.close_balance = 0.0;
+    auto zero = make_win_record(2, 2000, 10.0, -10.0, "GBPUSD", State::LOSS);
+    zero.set_close_balance(0.0);
+    const std::vector<TradeRecord> rows{missing, zero};
+    ASSERT_TRUE(db.upsert_batch(rows).ok());
+    StatsQuery q;
+    const auto check = [&](std::size_t count, double net) {
+        TradeRecordQuery page;
+        page.selection = q.selection;
+        const auto list = db.find_records(page);
+        ASSERT_TRUE(list.ok()) << list.message;
+        EXPECT_EQ(list.records.size(), count);
+        ASSERT_FALSE(list.records.empty());
+        EXPECT_EQ(list.records.back().unique_id, zero.unique_id);
+        const auto stored = db.get_stats(q);
+        ASSERT_TRUE(stored.ok()) << stored.message;
+        const auto memory = TradeStatsCalculator::summarize(rows, q);
+        EXPECT_EQ(stored.stats.total.trades, count);
+        EXPECT_EQ(memory.total.trades, count);
+        EXPECT_DOUBLE_EQ(stored.stats.total_profit, net);
+        EXPECT_DOUBLE_EQ(memory.total_profit, net);
+    };
+    check(2, -2.0);
+    q.selection.filter.min_balance = 0;
+    check(1, -10.0);
+    q.selection.filter.max_balance = 0;
+    check(1, -10.0);
+    q.selection.filter.min_balance.reset();
+    check(1, -10.0);
+}
+
+TEST(TradeStatsQueryTest, RecordBalanceRejectsMixedAccountsWithoutPartialStatistics) {
+    using Mode = optionx::TradeStatsEquityMode;
+    TradeRecordDB db(make_config("stats_mixed_balances"));
+    const auto a = make_win_record(1, 1000, 10.0, 8.0);
+    auto b = make_win_record(2, 2000, 10.0, 8.0);
+    b.account_id = a.account_id + 1;
+    b.set_open_balance(100.0);
+    b.set_close_balance(108.0);
+    const std::vector<TradeRecord> rows{a, b};
+    ASSERT_TRUE(db.upsert_batch(rows).ok());
+    StatsQuery q;
+    q.config.equity_mode = Mode::RECORD_BALANCE;
+    q.group_by = {Axis::ACCOUNT_ID};
+    for (auto metric : {Metric::EQUITY_CURVE, Metric::DRAWDOWN}) {
+        q.metrics = {metric};
+        const auto rejected = db.get_stats(q);
+        EXPECT_EQ(rejected.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        EXPECT_NE(rejected.message.find("PORTFOLIO_BALANCE"), std::string::npos);
+        EXPECT_EQ(rejected.stats.total.trades, 0u);
+        EXPECT_TRUE(rejected.stats.by_account_id.empty());
+        EXPECT_TRUE(rejected.stats.equity_curve.y_value.empty());
+        EXPECT_DOUBLE_EQ(rejected.stats.max_absolute_drawdown, 0.0);
+        EXPECT_THROW(TradeStatsCalculator::summarize(rows, q), std::invalid_argument);
+    }
+    EXPECT_THROW(TradeStatsCalculator::calc(rows, q.config), std::invalid_argument);
+    EXPECT_THROW(TradeMetaStatsCalculator::calc(rows, q.config), std::invalid_argument);
+    q.metrics = {Metric::WINRATE, Metric::PROFIT};
+    const auto counts = db.get_stats(q);
+    ASSERT_TRUE(counts.ok()) << counts.message;
+    EXPECT_DOUBLE_EQ(counts.stats.total.winrate, 1.0);
+    EXPECT_DOUBLE_EQ(counts.stats.total_profit, 16.0);
+    q.metrics = {Metric::PROFIT, Metric::EQUITY_CURVE, Metric::DRAWDOWN};
+    EXPECT_EQ(db.get_stats(q).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    q.selection.filter.account_ids = {a.account_id};
+    const auto single = db.get_stats(q);
+    ASSERT_TRUE(single.ok()) << single.message;
+    EXPECT_EQ(single.stats.equity_curve.y_value, (std::vector<double>{1008.0}));
+    q.selection.filter.account_ids.clear();
+    q.config.equity_mode = Mode::PORTFOLIO_BALANCE;
+    const auto portfolio = db.get_stats(q);
+    ASSERT_TRUE(portfolio.ok()) << portfolio.message;
+    EXPECT_DOUBLE_EQ(portfolio.stats.total_profit, 16.0);
+    EXPECT_DOUBLE_EQ(portfolio.stats.max_absolute_drawdown, 0.0);
+    EXPECT_EQ(portfolio.stats.equity_curve.y_value, (std::vector<double>{1008.0, 1116.0}));
+    q.config.equity_mode = Mode::SYNTHETIC_PROFIT;
+    q.config.start_balance = 1100.0;
+    const auto synthetic = db.get_stats(q);
+    ASSERT_TRUE(synthetic.ok()) << synthetic.message;
+    EXPECT_DOUBLE_EQ(synthetic.stats.total_profit, 16.0);
+    EXPECT_DOUBLE_EQ(synthetic.stats.max_absolute_drawdown, 0.0);
+    EXPECT_EQ(synthetic.stats.equity_curve.y_value, (std::vector<double>{1108.0, 1116.0}));
+}
+
+TEST(TradeStatsQueryTest, RecordBalanceChecksFullKeyOnlyForContributingSnapshots) {
+    const auto a = make_win_record(1, 1000);
+    const auto b = make_win_record(2, 1000);
+    StatsQuery q;
+    q.config.equity_mode = optionx::TradeStatsEquityMode::RECORD_BALANCE;
+    q.config.currency_matrix.base_currency = Currency::USD;
+    q.config.currency_matrix.set_rate(Currency::EUR, Currency::USD, 1.5);
+    q.metrics = {Metric::DRAWDOWN};
+    auto other = b;
+    other.platform_type = optionx::PlatformType::SIMULATOR;
+    EXPECT_THROW(TradeStatsCalculator::summarize({a, other}, q), std::invalid_argument);
+    other = b;
+    other.account_type = optionx::AccountType::REAL;
+    EXPECT_THROW(TradeStatsCalculator::summarize({a, other}, q), std::invalid_argument);
+    other = b;
+    other.currency = Currency::EUR;
+    EXPECT_THROW(TradeStatsCalculator::summarize({a, other}, q), std::invalid_argument);
+    other = b;
+    ++other.account_id;
+    other.set_close_balance(0.0);
+    EXPECT_THROW(TradeStatsCalculator::summarize({a, other}, q), std::invalid_argument);
+    other.flags = TradeRecord::FLAG_HAS_OPEN_BALANCE;
+    EXPECT_NO_THROW(TradeStatsCalculator::summarize({a, other}, q));
+    other.set_close_balance(0.0);
+    other.trade_state = State::IN_PROGRESS;
+    q.config.include_non_terminal = true;
+    EXPECT_NO_THROW(TradeStatsCalculator::summarize({other, a}, q));
+}
+
+TEST(TradeStatsQueryTest, WeeklyPlacementAndCloseSelectionsDifferAtMondayBoundary) {
+    TradeRecordDB db(make_config("stats_week_axis"));
+    constexpr std::int64_t monday = 1704067200000LL; // 2024-01-01 00:00 UTC
+    const auto crossed = make_win_record(1, monday - 30000, 10.0, 8.0);
+    ASSERT_TRUE(db.upsert(crossed).ok());
+    StatsQuery q;
+    q.selection.start_ms = monday;
+    q.selection.stop_ms = monday + 7LL * 86400000;
+    for (auto axis : {TradeRecordTimeField::AUTO, TradeRecordTimeField::PLACE_DATE,
+                      TradeRecordTimeField::CLOSE_DATE}) {
+        q.selection.time_field = axis;
+        const auto result = db.get_stats(q);
+        ASSERT_TRUE(result.ok()) << result.message;
+        const bool closed = axis == TradeRecordTimeField::CLOSE_DATE;
+        EXPECT_EQ(result.stats.total.trades, closed ? 1u : 0u);
+        EXPECT_DOUBLE_EQ(result.stats.total_profit, closed ? 8.0 : 0.0);
+    }
+}
+
+TEST(TradeStatsQueryTest, LegacyIntegerAveragesTruncateBothKindsOfStreaks) {
+    StatsQuery q;
+    q.metrics = {Metric::SERIES};
+    for (auto majority : {State::WIN, State::LOSS}) {
+        const auto minority = majority == State::WIN ? State::LOSS : State::WIN;
+        std::vector<TradeRecord> rows;
+        for (auto state : {majority, minority, majority, majority}) {
+            const auto id = static_cast<std::int64_t>(rows.size()) + 1;
+            rows.push_back(make_win_record(id, id * 1000, 10.0, state == State::WIN ? 8.0 : -10.0,
+                                           "EURUSD", state));
+        }
+        const auto stats = TradeStatsCalculator::summarize(rows, q);
+        const bool wins = majority == State::WIN;
+        const auto runs = wins ? stats.series.total_win_series : stats.series.total_loss_series;
+        ASSERT_EQ(runs, 2u);
+        EXPECT_EQ(wins ? stats.series.avg_win_series : stats.series.avg_loss_series, 1u);
+        const auto outcomes = wins ? stats.total.wins : stats.total.losses;
+        EXPECT_DOUBLE_EQ(static_cast<double>(outcomes) / static_cast<double>(runs), 1.5);
+    }
+}
+
 TEST(TradeStatsQueryTest, BalanceTiesUseDecisionThenFullIdNotCursorOrInputOrder) {
     TradeRecordDB db(make_config("stats_balance_ties"));
     auto a = make_win_record(1, 1000, 10.0, 8.0);

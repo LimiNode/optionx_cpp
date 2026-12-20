@@ -70,9 +70,16 @@ namespace optionx::storage {
                     if (balance && config.equity_mode == TradeStatsEquityMode::SYNTHETIC_PROFIT) {
                         realized_profit_by_ts[curve_ts] += profit;
                     } else if (balance && rec.has_close_balance()) {
+                        const AccountKey account{rec.platform_type, rec.account_type, rec.account_id, rec.currency};
+                        if (config.equity_mode == TradeStatsEquityMode::RECORD_BALANCE && !balance_events.empty()) {
+                            const auto& first = balance_events.front().account;
+                            if (account < first || first < account) {
+                                throw std::invalid_argument(
+                                    "RECORD_BALANCE requires one account key; use PORTFOLIO_BALANCE for multiple accounts");
+                            }
+                        }
                         balance_events.push_back({
-                            curve_ts, amount_ts,
-                            AccountKey{rec.platform_type, rec.account_type, rec.account_id, rec.currency},
+                            curve_ts, amount_ts, account,
                             rec.currency, rec.open_balance, rec.has_open_balance(),
                             close_balance_snapshot(rec), rec.profit,
                             outcome_decision_timestamp(rec, curve_ts), rec.trade_id, rec.unique_id});

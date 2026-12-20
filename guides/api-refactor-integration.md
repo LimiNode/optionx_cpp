@@ -6,7 +6,12 @@ user databases, broker retry/authentication behavior, MegaConnector or
 the #210 projection. No live or demo orders. SIM-4B and further functional
 batches remain out of scope.
 
-## Review order
+## Review order and original measurements
+
+The revision table, local test counts and timings below document the
+original December 16 run, before the December 20 corrections. They are
+not new measurements of the corrected heads. For the new Git trees,
+exact-head checks and combined verification see [the DB-R3 review](https://github.com/LimiNode/optionx_cpp/pull/220).
 
 The audit is independent. Review the simulator from existing
 [SIM-4A #212](https://github.com/LimiNode/optionx_cpp/pull/212) through ARCH-1, SIM-R1 and SIM-R2;
@@ -24,10 +29,10 @@ CI runs again; checks below cover only the listed revisions.
 | [#217](https://github.com/LimiNode/optionx_cpp/pull/217) SIM-R2 | [#216](https://github.com/LimiNode/optionx_cpp/pull/216) | [`4f816ac0`](https://github.com/LimiNode/optionx_cpp/commit/4f816ac081c380d5a2cf37cfa44fd36b73a50f23) | [Windows](https://github.com/LimiNode/optionx_cpp/actions/runs/49806163467), [Ubuntu](https://github.com/LimiNode/optionx_cpp/actions/runs/49806164128) |
 | [#218](https://github.com/LimiNode/optionx_cpp/pull/218) DB-R1 | [#214](https://github.com/LimiNode/optionx_cpp/pull/214) | [`3737042a`](https://github.com/LimiNode/optionx_cpp/commit/3737042a4f602de645c8867441a981bc195ff1a5) | [Windows](https://github.com/LimiNode/optionx_cpp/actions/runs/49812166429), [Ubuntu](https://github.com/LimiNode/optionx_cpp/actions/runs/49812166446) |
 | [#219](https://github.com/LimiNode/optionx_cpp/pull/219) DB-R2 | [#218](https://github.com/LimiNode/optionx_cpp/pull/218) | [`d8491f92`](https://github.com/LimiNode/optionx_cpp/commit/d8491f92e7bd7c9ac34f1a76b54a00fdfb8b5f26) | [Windows](https://github.com/LimiNode/optionx_cpp/actions/runs/49817002125), [Ubuntu](https://github.com/LimiNode/optionx_cpp/actions/runs/49817001921) |
-| [#220](https://github.com/LimiNode/optionx_cpp/pull/220) DB-R3 | [#219](https://github.com/LimiNode/optionx_cpp/pull/219) | [`a67b7a4f`](https://github.com/LimiNode/optionx_cpp/commit/a67b7a4f89f9c28237d6cb0984c9251c8a0514d9) (measured code) | [Current head checks](https://github.com/LimiNode/optionx_cpp/pull/220/checks) |
+| [#220](https://github.com/LimiNode/optionx_cpp/pull/220) DB-R3 | [#219](https://github.com/LimiNode/optionx_cpp/pull/219) | [`2aab3bee`](https://github.com/LimiNode/optionx_cpp/commit/2aab3bee8e2b28594589744cd9db97e91915884b) | [Windows](https://github.com/LimiNode/optionx_cpp/actions/runs/49828878977), [Ubuntu](https://github.com/LimiNode/optionx_cpp/actions/runs/49828878764) |
 
 Each linked Actions run above had the specified PR head SHA and succeeded.
-For DB-R3 the measured commit precedes the report commit. See its PR for
+For DB-R3 the [measured commit](https://github.com/LimiNode/optionx_cpp/commit/a67b7a4f89f9c28237d6cb0984c9251c8a0514d9) precedes the report commit. See its PR for
 final head, checks and cross-stack verification; the mixed local tree is
 not itself a hosted CI revision.
 
@@ -90,6 +95,7 @@ describe the defaults, cost and error contracts.
 optionx::TradeRecordQuery page;
 page.selection.start_ms = 1704067200000LL;
 page.selection.stop_ms = page.selection.start_ms + 7LL * 86400000;
+page.selection.time_field = optionx::TradeRecordTimeField::CLOSE_DATE;
 page.selection.filter.trade_currencies = {optionx::CurrencyType::USD};
 page.selection.filter.excluded_symbols = {"BTCUSD"};
 page.limit = 20;
@@ -108,6 +114,8 @@ for (const auto& entry : result.stats.by_symbol) {
 ```
 
 These are two independent snapshots, not a transaction spanning both calls.
+Both select by close time. For orders placed that week use `PLACE_DATE`
+instead. The default `AUTO` prefers placement, not closing time.
 For counts across currencies, set `query.metrics = {optionx::TradeMetric::WINRATE}`
 and omit the currency predicate. Monetary reports require valuation.
 
