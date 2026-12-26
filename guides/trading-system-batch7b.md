@@ -31,7 +31,7 @@ not proof of admission, freshness, platform availability or permission to send.
 
 The physical roster stake is authoritative, not the logical template's amount.
 Template trade/account/realm/currency/source IDs must be absent or consistent
-when specified. Physical IDs must fit `uint32_t`, and account IDs must fit the
+when specified. Physical IDs retain all 64 bits. Account IDs must fit the
 positive `int64_t` request field before casting. Alias IDs remain aliases; they
 are not rewritten to the canonical account. The caller retains the operation
 and client-operation IDs; local request metadata is not broker idempotency.

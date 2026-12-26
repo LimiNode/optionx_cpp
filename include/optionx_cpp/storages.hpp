@@ -13,6 +13,7 @@
 #include "storages/ServiceSessionDB.hpp"
 #include "storages/TradeRecordDB.hpp"
 #include "storages/SignalRecordDB.hpp"
+#include "storages/HistoryMigration.hpp"
 #if defined(OPTIONX_RESTORE_SMALL_MACRO)
 #pragma pop_macro("small")
 #undef OPTIONX_RESTORE_SMALL_MACRO

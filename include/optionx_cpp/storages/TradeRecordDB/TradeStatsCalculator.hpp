@@ -318,7 +318,7 @@ namespace optionx::storage {
         struct OutcomeEvent {
             std::int64_t result_ts = 0;
             std::int64_t decision_ts = 0;
-            std::uint32_t trade_id = 0;
+            TradeId trade_id = 0;
             std::int64_t unique_id = 0;
             optionx::TradeState trade_state = optionx::TradeState::UNKNOWN;
         };
