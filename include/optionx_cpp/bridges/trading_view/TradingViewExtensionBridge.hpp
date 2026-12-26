@@ -185,7 +185,7 @@ namespace optionx::bridges::tradingview {
 
             try {
                 auto server = std::make_shared<HttpServer>();
-                server->config.address = config->address;
+                server->config.address = optionx::bridges::detail::bridge_bind_address(config->address);
                 server->config.port = config->port;
                 server->config.thread_pool_size = 1;
                 configure_routes(server, config);

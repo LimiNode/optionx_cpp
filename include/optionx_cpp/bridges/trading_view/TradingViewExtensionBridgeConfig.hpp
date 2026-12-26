@@ -244,8 +244,8 @@ namespace optionx::bridges::tradingview {
         /// \brief Validates the bridge configuration.
         /// \return Pair with success flag and validation message.
         std::pair<bool, std::string> validate() const override {
-            if (address.empty()) {
-                return {false, "TradingView bridge address is empty."};
+            if (optionx::bridges::detail::bridge_bind_address(address).empty()) {
+                return {false, "TradingView bridge requires an IP address or localhost."};
             }
             if (signal_path.empty() || signal_path.front() != '/') {
                 return {false, "TradingView bridge signal_path must start with '/'."};

@@ -312,11 +312,13 @@ jobs:
       - name: Run trade_manager_test
         run: ./build-linux/trade_manager_test --gtest_brief=1
 
-      - name: Build intrade_bar_api_response_test
-        run: cmake --build build-linux --target intrade_bar_api_response_test -j
+      - name: Build HTTP and WebSocket transport tests
+        run: cmake --build build-linux --target intrade_bar_api_response_test network_transport_test -j
 
-      - name: Run intrade_bar_api_response_test
-        run: ./build-linux/intrade_bar_api_response_test --gtest_brief=1
+      - name: Run HTTP and WebSocket transport tests
+        run: |
+          ./build-linux/network_transport_test --gtest_brief=1
+          ./build-linux/intrade_bar_api_response_test --gtest_brief=1
 
       - name: Configure submodule consumer
         run: cmake -S tests/cmake/submodule_consumer -B build-submodule-consumer
