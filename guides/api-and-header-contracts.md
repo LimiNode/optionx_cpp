@@ -694,13 +694,19 @@ Trade ID and result merge contract:
 Local trade history differs from broker history. `find_records` uses exact
 selected millisecond bounds even for long-lived trades. AUTO and positive
 placement ranges can use the biased minute index; other timestamp fields
-may scan the entire table. `coarse_expansion_ms` is a compatibility field
-and cannot truncate a result. NONE disables bounds. In local snapshots zero
-is the stored missing-time sentinel, so positive bounds exclude it.
+may scan the entire table. There is no 24-hour expansion parameter. Local
+`TradeRecordQuery::selection` contains all predicates, including the time
+field, time zone and optional status projection. Zero bounds without a
+mode select all rows. Supplying bounds implies a half-open range; explicit
+NONE disables bounds and CLOSED includes both endpoints. Zero is the stored
+missing-time sentinel; local clock filters require a selected timestamp.
+Broker `TradeHistoryRequest` is unaffected.
 
-Set `fix_stale_status = false` for raw history. Otherwise non-state predicates
-define the population and its latest terminal close. Stale copies may become
-CHECK_ERROR before state filters and paging. The original rows stay intact.
+Raw history is the default. With `selection.fix_stale_status = true`,
+non-state predicates define the population and its latest terminal close.
+Stale copies may become CHECK_ERROR before state filters and paging. The
+original rows stay intact. See [local history queries](history-query.md)
+for migration, filters, ordering and batch semantics.
 
 Positive `unique_id` is a single-request lookup within a trade database.
 Use distinct UIDs or leave them zero for multiple trades of one `signal_id`.

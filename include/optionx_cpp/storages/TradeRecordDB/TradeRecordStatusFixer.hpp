@@ -18,7 +18,7 @@ namespace optionx::storage {
     /// \class TradeRecordStatusFixer
     /// \brief Corrects statuses of trades that appear stuck in non-terminal states.
     ///
-    /// This class operates strictly on in-memory vectors. It never writes back to the DB.
+    /// Projects copies only. Never writes back to the DB.
     class TradeRecordStatusFixer {
     public:
         /// \brief Callback type for attempting to resolve a stuck trade via external logic.
@@ -58,23 +58,7 @@ namespace optionx::storage {
             if (stale_border <= 0) return;
 
             for (auto& rec : records) {
-                if (optionx::is_terminal_trade_state(rec.trade_state)) continue;
-                if (rec.trade_state != optionx::TradeState::OPEN_SUCCESS &&
-                    rec.trade_state != optionx::TradeState::IN_PROGRESS &&
-                    rec.trade_state != optionx::TradeState::WAITING_CLOSE) {
-                    continue;
-                }
-
-                bool should_check_error = false;
-                if (rec.close_date > 0 && rec.close_date < stale_border) {
-                    should_check_error = true;
-                } else if ((rec.option_type != OptionType::CLASSIC || rec.close_date <= 0) &&
-                           rec.open_date > 0 && rec.duration > 0 &&
-                           static_cast<std::int64_t>(rec.duration) * 1000 < stale_border - rec.open_date) {
-                    should_check_error = true;
-                }
-
-                if (!should_check_error) continue;
+                if (!is_stale(rec, stale_border)) continue;
 
                 // Attempt callback resolution before forcing CHECK_ERROR.
                 bool resolved = false;
@@ -89,6 +73,20 @@ namespace optionx::storage {
                     rec.trade_state = optionx::TradeState::CHECK_ERROR;
                 }
             }
+        }
+
+        /// \brief Shared status projection rule for vectors and MDBX snapshots.
+        static bool is_stale(const TradeRecord& rec, std::int64_t stale_border) noexcept {
+            if (stale_border <= 0 ||
+                (rec.trade_state != TradeState::OPEN_SUCCESS &&
+                 rec.trade_state != TradeState::IN_PROGRESS &&
+                 rec.trade_state != TradeState::WAITING_CLOSE)) return false;
+            if (rec.option_type == OptionType::CLASSIC && rec.close_date > 0) {
+                return rec.close_date < stale_border;
+            }
+            return (rec.close_date > 0 && rec.close_date < stale_border) ||
+                   (rec.open_date > 0 && rec.duration > 0 &&
+                    static_cast<std::int64_t>(rec.duration) * 1000 < stale_border - rec.open_date);
         }
 
     private:

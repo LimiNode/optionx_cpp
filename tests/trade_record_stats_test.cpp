@@ -110,11 +110,11 @@ TEST(TradeRecordFilterMatcherTest, MatchesBySymbol) {
     TradeRecord rec = make_win_record(1, 100000, 10.0, 8.2, "EURUSD");
 
     TradeRecordQuery query;
-    query.filter.symbols.add_include("EURUSD");
+    query.selection.filter.symbols = {"EURUSD"};
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.filter.symbols.clear();
-    query.filter.symbols.add_include("GBPUSD");
+    query.selection.filter.symbols.clear();
+    query.selection.filter.symbols = {"GBPUSD"};
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 }
 
@@ -123,11 +123,11 @@ TEST(TradeRecordFilterMatcherTest, MatchesBySignalId) {
     rec.signal_id = 7007;
 
     TradeRecordQuery query;
-    query.filter.signal_ids.add_include(7007);
+    query.selection.filter.signal_ids = {7007};
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.filter.signal_ids.clear();
-    query.filter.signal_ids.add_include(7008);
+    query.selection.filter.signal_ids.clear();
+    query.selection.filter.signal_ids = {7008};
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 }
 
@@ -137,12 +137,12 @@ TEST(TradeRecordFilterMatcherTest, MatchesByPlatformAndState) {
     rec.trade_state = optionx::TradeState::WIN;
 
     TradeRecordQuery query;
-    query.filter.platforms.add_include(optionx::PlatformType::INTRADE_BAR);
-    query.filter.trade_states.add_include(optionx::TradeState::WIN);
+    query.selection.filter.platform_types = {optionx::PlatformType::INTRADE_BAR};
+    query.selection.filter.trade_states = {optionx::TradeState::WIN};
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.filter.trade_states.clear();
-    query.filter.trade_states.add_include(optionx::TradeState::LOSS);
+    query.selection.filter.trade_states.clear();
+    query.selection.filter.trade_states = {optionx::TradeState::LOSS};
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 }
 
@@ -150,11 +150,11 @@ TEST(TradeRecordFilterMatcherTest, MatchesByAmountRange) {
     TradeRecord rec = make_win_record(1, 100000, 15.0);
 
     TradeRecordQuery query;
-    query.filter.min_amount = 10.0;
-    query.filter.max_amount = 20.0;
+    query.selection.filter.min_amount = 10.0;
+    query.selection.filter.max_amount = 20.0;
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.filter.min_amount = 20.0;
+    query.selection.filter.min_amount = 20.0;
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 }
 
@@ -176,13 +176,13 @@ TEST(TradeRecordFilterMatcherTest, MatchesZeroAndNegativeProfitRange) {
     TradeRecord win = make_win_record(3, 100000, 10.0, 2.0);
 
     TradeRecordQuery query;
-    query.filter.max_profit = 0.0;
+    query.selection.filter.max_profit = 0.0;
     EXPECT_TRUE(TradeRecordFilterMatcher::match(loss, query));
     EXPECT_TRUE(TradeRecordFilterMatcher::match(standoff, query));
     EXPECT_FALSE(TradeRecordFilterMatcher::match(win, query));
 
-    query.filter.min_profit = -10.0;
-    query.filter.max_profit = -1.0;
+    query.selection.filter.min_profit = -10.0;
+    query.selection.filter.max_profit = -1.0;
     EXPECT_TRUE(TradeRecordFilterMatcher::match(loss, query));
     EXPECT_FALSE(TradeRecordFilterMatcher::match(standoff, query));
     EXPECT_FALSE(TradeRecordFilterMatcher::match(win, query));
@@ -198,8 +198,8 @@ TEST(TradeRecordFilterMatcherTest, MatchesZeroLatencyRange) {
     delayed.delay = 1;
 
     TradeRecordQuery query;
-    query.filter.max_ping = 0;
-    query.filter.max_delay = 0;
+    query.selection.filter.max_ping = 0;
+    query.selection.filter.max_delay = 0;
 
     EXPECT_TRUE(TradeRecordFilterMatcher::match(immediate, query));
     EXPECT_FALSE(TradeRecordFilterMatcher::match(delayed, query));
@@ -209,7 +209,7 @@ TEST(TradeRecordFilterMatcherTest, OnlyTerminalFilter) {
     TradeRecord rec = make_win_record(1, 100000, 10.0, 8.2, "EURUSD", optionx::TradeState::IN_PROGRESS);
 
     TradeRecordQuery query;
-    query.filter.only_terminal = true;
+    query.selection.filter.only_terminal = true;
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 
     rec.trade_state = optionx::TradeState::WIN;
@@ -220,13 +220,13 @@ TEST(TradeRecordFilterMatcherTest, TimeRangeClosedAndHalfOpen) {
     TradeRecord rec = make_win_record(1, 100000);
 
     TradeRecordQuery query;
-    query.start_ms = 50000;
-    query.stop_ms = 100000;
-    query.range_mode = TimeRangeMode::CLOSED;
-    query.time_field = TradeRecordTimeField::OPEN_DATE;
+    query.selection.start_ms = 50000;
+    query.selection.stop_ms = 100000;
+    query.selection.range_mode = TimeRangeMode::CLOSED;
+    query.selection.time_field = TradeRecordTimeField::OPEN_DATE;
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.range_mode = TimeRangeMode::HALF_OPEN;
+    query.selection.range_mode = TimeRangeMode::HALF_OPEN;
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query)); // 100000 >= 100000
 }
 
@@ -236,11 +236,11 @@ TEST(TradeRecordFilterMatcherTest, NamedZoneUsesDstForHourFilter) {
         time_shield::to_timestamp_ms(2026, 7, 1, 12, 0, 0));
 
     TradeRecordQuery query;
-    query.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
-    query.filter.hours.add_include(14);
+    query.selection.time_zone = optionx::TradeTimeZone::named(time_shield::CET);
+    query.selection.filter.hours = {14};
     EXPECT_TRUE(TradeRecordFilterMatcher::match(rec, query));
 
-    query.time_zone = optionx::TradeTimeZone::fixed_offset(time_shield::SEC_PER_HOUR);
+    query.selection.time_zone = optionx::TradeTimeZone::fixed_offset(time_shield::SEC_PER_HOUR);
     EXPECT_FALSE(TradeRecordFilterMatcher::match(rec, query));
 }
 
@@ -344,9 +344,9 @@ TEST(TradeRecordDBTest, FindRecordsWithSymbolFilter) {
     ASSERT_TRUE(r3.ok());
 
     TradeRecordQuery query;
-    query.start_ms = 0;
-    query.stop_ms = std::numeric_limits<std::int64_t>::max();
-    query.filter.symbols.add_include("EURUSD");
+    query.selection.start_ms = 0;
+    query.selection.stop_ms = std::numeric_limits<std::int64_t>::max();
+    query.selection.filter.symbols = {"EURUSD"};
 
     auto result = db.find_records(query);
     ASSERT_TRUE(result.ok());
@@ -365,8 +365,8 @@ TEST(TradeRecordDBTest, FindRecordsWithTimeFieldAndLimit) {
     }
 
     TradeRecordQuery query;
-    query.start_ms = 0;
-    query.stop_ms = std::numeric_limits<std::int64_t>::max();
+    query.selection.start_ms = 0;
+    query.selection.stop_ms = std::numeric_limits<std::int64_t>::max();
     query.limit = 3;
     query.ascending = true;
 
@@ -477,9 +477,9 @@ TEST(TradeStatsCalculatorTest, MixedMoneyRequiresExplicitConversionOfSelectedRes
     eur.currency = Currency::EUR;
     optionx::TradeStatsConfig cfg;
     EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
-    cfg.filter.currencies.add_include(Currency::EUR);
+    cfg.filter.trade_currencies = {Currency::EUR};
     EXPECT_DOUBLE_EQ(TradeStatsCalculator::calc({usd, eur}, cfg)->total_profit, 8.0);
-    cfg.filter.currencies.clear();
+    cfg.filter.trade_currencies.clear();
     cfg.currency_matrix.base_currency = Currency::USD;
     EXPECT_THROW(TradeStatsCalculator::calc({usd, eur}, cfg), std::invalid_argument);
     for (double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
