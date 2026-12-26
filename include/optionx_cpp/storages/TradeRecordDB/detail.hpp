@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <time_shield/conversions/time_unit_conversions.hpp>
@@ -15,6 +16,29 @@
 #include "data.hpp"
 
 namespace optionx::storage::detail {
+
+    /// \brief An inferred match may fill gaps but must retain all known identity evidence.
+    inline bool conflicting_correlation(
+            const TradeRecord& incoming, const TradeRecord& stored) noexcept {
+        // A missing value is a wildcard only in the stored snapshot. Otherwise
+        // a sparse update could erase the evidence needed to reject a later match.
+        const auto conflict = [](const auto& next, const auto& prior) {
+            using Value = std::decay_t<decltype(prior)>;
+            return prior != Value{} && next != prior;
+        };
+        return (stored.unique_id > 0 && incoming.unique_id != stored.unique_id) ||
+               conflict(incoming.account_id, stored.account_id) ||
+               conflict(incoming.signal_id, stored.signal_id) ||
+               conflict(incoming.platform_type, stored.platform_type) ||
+               conflict(incoming.account_type, stored.account_type) ||
+               conflict(incoming.option_id, stored.option_id) ||
+               conflict(incoming.option_hash, stored.option_hash) ||
+               conflict(incoming.unique_hash, stored.unique_hash) ||
+               conflict(incoming.symbol, stored.symbol) ||
+               conflict(incoming.currency, stored.currency) ||
+               conflict(incoming.order_type, stored.order_type) ||
+               conflict(incoming.option_type, stored.option_type);
+    }
 
     /// \brief Selects canonical timestamp used by TradeRecordDB timestamp queries.
     ///

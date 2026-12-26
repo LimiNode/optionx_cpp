@@ -6,9 +6,11 @@
 /// \brief DTOs for trade statistics, charting, and meta-analysis.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,7 +45,7 @@ namespace optionx {
         double winrate = 0.0;       ///< wins / (wins + losses), or 0 when denominator is 0.
         double result_rate = 0.0;   ///< (wins + losses + standoffs + refunds) / trades.
 
-        /// \brief Adds one trade to the counters based on its terminal state.
+        /// \brief Counts one selected row. Pending rows have no outcome yet.
         void add(const TradeRecord& record) {
             ++trades;
             if (record.trade_state == TradeState::WIN) {
@@ -179,22 +181,19 @@ namespace optionx {
         }
 
         /// \brief Converts a value between currencies, using inverse rates when possible.
+        /// \throws std::invalid_argument If conversion is requested without a valid rate.
         double convert(double value, CurrencyType from, CurrencyType to) const {
-            if (from == to || from == CurrencyType::UNKNOWN || to == CurrencyType::UNKNOWN) {
-                return value;
+            if (from == to || to == CurrencyType::UNKNOWN) return value;
+            if (from == CurrencyType::UNKNOWN) {
+                throw std::invalid_argument("Unknown trade currency");
             }
 
             const auto direct = rates.find({from, to});
-            if (direct != rates.end()) {
-                return value * direct->second;
+            const auto rate = direct != rates.end() ? direct : rates.find({to, from});
+            if (rate == rates.end() || !std::isfinite(rate->second) || rate->second <= 0.0) {
+                throw std::invalid_argument("Missing or invalid trade currency conversion rate");
             }
-
-            const auto inverse = rates.find({to, from});
-            if (inverse != rates.end() && inverse->second != 0.0) {
-                return value / inverse->second;
-            }
-
-            return value;
+            return direct != rates.end() ? value * rate->second : value / rate->second;
         }
 
         /// \brief Converts a value to base_currency when it is configured.
@@ -222,8 +221,8 @@ namespace optionx {
         double start_balance = 0.0;
         TradeTimeZone time_zone;
         TradeRecordFilter filter;
-        bool include_errors = false;
-        bool include_non_terminal = false;
+        bool include_errors = false; ///< Include errors in counts and as breaks in terminal streaks.
+        bool include_non_terminal = false; ///< Count pending rows, never invent a result or cash flow.
         std::function<double(double value, CurrencyType from)> convert; ///< Optional currency converter.
         std::function<double(double value, CurrencyType from, CurrencyType to, std::int64_t timestamp_ms)>
             convert_currency; ///< Optional timestamp-aware converter.
