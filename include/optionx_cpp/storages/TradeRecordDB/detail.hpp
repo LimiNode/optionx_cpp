@@ -17,19 +17,27 @@
 
 namespace optionx::storage::detail {
 
-    /// \brief A correlation lookup must not override contradicting identity evidence.
-    inline bool conflicting_correlation(const TradeRecord& a, const TradeRecord& b) noexcept {
-        const auto conflict = [](const auto& lhs, const auto& rhs) {
-            using Value = std::decay_t<decltype(lhs)>;
-            return lhs != Value{} && rhs != Value{} && lhs != rhs;
+    /// \brief An inferred match may fill gaps but must retain all known identity evidence.
+    inline bool conflicting_correlation(
+            const TradeRecord& incoming, const TradeRecord& stored) noexcept {
+        // A missing value is a wildcard only in the stored snapshot. Otherwise
+        // a sparse update could erase the evidence needed to reject a later match.
+        const auto conflict = [](const auto& next, const auto& prior) {
+            using Value = std::decay_t<decltype(prior)>;
+            return prior != Value{} && next != prior;
         };
-        return (a.unique_id > 0 && b.unique_id > 0 && a.unique_id != b.unique_id) ||
-               conflict(a.account_id, b.account_id) || conflict(a.signal_id, b.signal_id) ||
-               conflict(a.platform_type, b.platform_type) || conflict(a.account_type, b.account_type) ||
-               conflict(a.option_id, b.option_id) || conflict(a.option_hash, b.option_hash) ||
-               conflict(a.unique_hash, b.unique_hash) || conflict(a.symbol, b.symbol) ||
-               conflict(a.currency, b.currency) || conflict(a.order_type, b.order_type) ||
-               conflict(a.option_type, b.option_type);
+        return (stored.unique_id > 0 && incoming.unique_id != stored.unique_id) ||
+               conflict(incoming.account_id, stored.account_id) ||
+               conflict(incoming.signal_id, stored.signal_id) ||
+               conflict(incoming.platform_type, stored.platform_type) ||
+               conflict(incoming.account_type, stored.account_type) ||
+               conflict(incoming.option_id, stored.option_id) ||
+               conflict(incoming.option_hash, stored.option_hash) ||
+               conflict(incoming.unique_hash, stored.unique_hash) ||
+               conflict(incoming.symbol, stored.symbol) ||
+               conflict(incoming.currency, stored.currency) ||
+               conflict(incoming.order_type, stored.order_type) ||
+               conflict(incoming.option_type, stored.option_type);
     }
 
     /// \brief Selects canonical timestamp used by TradeRecordDB timestamp queries.

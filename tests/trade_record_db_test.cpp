@@ -388,6 +388,108 @@ TEST(TradeRecordDBTest, BrokerFallbackRejectsContradictoryEvidenceBeforeWriting)
     EXPECT_EQ(reopened.get_trade_id(), 78u);
 }
 
+TEST(TradeRecordDBTest, ImplicitUpdateCannotEraseEvidenceBeforeASecondMatch) {
+    const auto config = make_config("trade_record_identity_sequence");
+    auto original = make_record(11, 1712345600125, 402);
+    original.trade_id = 77;
+    original.signal_id = 99;
+    auto incoming = original;
+    incoming.trade_id = 0;
+    const auto retained = [&](TradeRecordDB& db) {
+        EXPECT_EQ(db.count(), 1u);
+        EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_EQ(db.find_by_uid(12).status, TradeRecordDBStatus::NOT_FOUND);
+    };
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        const auto reject_missing = [&](auto field) {
+            auto sparse = incoming;
+            sparse.*field = {};
+            EXPECT_EQ(db.upsert(sparse).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+            retained(db);
+        };
+        reject_missing(&TradeRecord::unique_id); // broker lookup
+        reject_missing(&TradeRecord::signal_id); // UID lookup
+        reject_missing(&TradeRecord::order_type);
+        reject_missing(&TradeRecord::unique_hash);
+        reject_missing(&TradeRecord::option_id);
+        reject_missing(&TradeRecord::option_hash);
+        reject_missing(&TradeRecord::account_id);
+        reject_missing(&TradeRecord::platform_type);
+        reject_missing(&TradeRecord::account_type);
+        reject_missing(&TradeRecord::symbol);
+        reject_missing(&TradeRecord::currency);
+        reject_missing(&TradeRecord::option_type);
+        auto sparse = incoming;
+        sparse.unique_id = 0;
+        sparse.signal_id = 0;
+        sparse.order_type = optionx::OrderType::UNKNOWN;
+        EXPECT_EQ(db.upsert(sparse).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        retained(db);
+    }
+    TradeRecordDB db(config);
+    retained(db);
+    auto contradictory = incoming;
+    contradictory.unique_id = 12;
+    contradictory.signal_id = 100;
+    contradictory.order_type = optionx::OrderType::SELL;
+    EXPECT_EQ(db.upsert(contradictory).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    retained(db);
+    EXPECT_EQ(db.get_trade_id(), 78u);
+}
+
+TEST(TradeRecordDBTest, QueuedSparseUpdateReportsRejectionAfterAdmission) {
+    const auto config = make_config("trade_record_sparse_queue");
+    auto original = make_record(11, 1712345600125, 402);
+    original.trade_id = 77;
+    original.signal_id = 99;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        auto sparse = original;
+        sparse.trade_id = 0;
+        sparse.signal_id = 0;
+        auto replacement = sparse;
+        replacement.signal_id = 100;
+        unsigned callbacks = 0;
+        const auto rejected = [&](optionx::storage::TradeRecordDBWriteResult result) {
+            ++callbacks;
+            EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        };
+        ASSERT_EQ(db.enqueue_upsert(sparse, rejected), TradeRecordDBStatus::SUCCESS);
+        ASSERT_EQ(db.enqueue_upsert(replacement, rejected), TradeRecordDBStatus::SUCCESS);
+        EXPECT_EQ(callbacks, 0u);
+        db.process();
+        EXPECT_EQ(callbacks, 2u);
+    }
+    TradeRecordDB reopened(config);
+    EXPECT_EQ(reopened.count(), 1u);
+    EXPECT_EQ(reopened.find_by_uid(11).record.to_bytes(), original.to_bytes());
+    EXPECT_EQ(reopened.get_trade_id(), 78u);
+}
+
+TEST(TradeRecordDBTest, ImplicitEnrichmentAndExplicitReplacementRemainAvailable) {
+    TradeRecordDB db(make_config("trade_record_identity_controls"));
+    auto original = make_record(0, 1712345600125, 402, "");
+    original.trade_id = 77;
+    original.unique_hash.clear();
+    original.order_type = optionx::OrderType::UNKNOWN;
+    ASSERT_TRUE(db.write(original).ok());
+    auto known = make_record(11, 1712345600125, 402, "");
+    known.signal_id = 99;
+    ASSERT_TRUE(db.upsert(known).ok());
+    ASSERT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+    known.profit = 18.0;
+    ASSERT_TRUE(db.upsert(known).ok());
+    EXPECT_DOUBLE_EQ(db.find_by_trade_id(77).record.profit, 18.0);
+    ASSERT_TRUE(db.upsert(original).ok()); // explicit ID authorizes replacement
+    EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+    EXPECT_EQ(db.find_by_uid(11).status, TradeRecordDBStatus::NOT_FOUND);
+    EXPECT_EQ(db.count(), 1u);
+}
+
 TEST(TradeRecordDBTest, AmbiguousBrokerMatchDoesNotSelectFirstAccount) {
     TradeRecordDB db(make_config("trade_record_db_ambiguous"));
     auto rec = make_record(0, 1712345600125);
