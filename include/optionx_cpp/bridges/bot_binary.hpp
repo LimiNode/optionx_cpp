@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-#include <server_http.hpp>
+#include "detail/BridgeHttpServer.hpp"
 
 #include <optionx_cpp/data/trading.hpp>
 #include <optionx_cpp/utils/metatrader_paths.hpp>

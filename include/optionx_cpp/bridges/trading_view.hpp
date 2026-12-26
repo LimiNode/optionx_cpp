@@ -30,7 +30,7 @@
 #include "BaseBridge.hpp"
 #include <optionx_cpp/utils/unicode_case.hpp>
 
-#include <server_http.hpp>
+#include "detail/BridgeHttpServer.hpp"
 
 #include "detail/BridgeTradeSignalValidation.hpp"
 #include "trading_view/TradingViewExtensionBridgeConfig.hpp"

@@ -91,8 +91,8 @@ namespace optionx::bridges::bot_binary {
             if (!enable_http && !enable_file_signal) {
                 return {false, "BotBinary bridge must enable HTTP or file signal intake."};
             }
-            if (enable_http && address.empty()) {
-                return {false, "BotBinary bridge address is empty."};
+            if (enable_http && optionx::bridges::detail::bridge_bind_address(address).empty()) {
+                return {false, "BotBinary bridge requires an IP address or localhost."};
             }
             if (enable_http &&
                 !allow_insecure_remote &&

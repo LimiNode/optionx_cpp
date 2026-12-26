@@ -951,7 +951,7 @@ namespace optionx::bridges::protocol_v1 {
             auto ready = std::make_shared<std::promise<bool>>();
             auto ready_set = std::make_shared<std::atomic<bool>>(false);
             auto ready_future = ready->get_future();
-            server->config.address = config->address;
+            server->config.address = optionx::bridges::detail::bridge_bind_address(config->address);
             server->config.port = config->http_port;
             server->config.thread_pool_size = 2;
             server->config.max_request_streambuf_size =
@@ -1012,7 +1012,7 @@ namespace optionx::bridges::protocol_v1 {
             auto ready = std::make_shared<std::promise<bool>>();
             auto ready_set = std::make_shared<std::atomic<bool>>(false);
             auto ready_future = ready->get_future();
-            server->config.address = config->address;
+            server->config.address = optionx::bridges::detail::bridge_bind_address(config->address);
             server->config.port = config->websocket_port;
             server->config.thread_pool_size = 1;
             server->config.max_message_size = config->request_body_limit;

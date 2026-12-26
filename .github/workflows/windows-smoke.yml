@@ -35,13 +35,15 @@ jobs:
       - name: Build MSVC platform regression targets
         shell: pwsh
         run: |
-          cmake --build build-windows --config Debug --target intrade_bar_api_response_test trade_result_query_test
+          cmake --build build-windows --config Debug --target intrade_bar_api_response_test trade_result_query_test network_transport_test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run MSVC platform regression targets
         shell: pwsh
         run: |
           $env:PATH = "$PWD\build-windows\bin;$PWD\build-windows\Debug;$env:PATH"
+          .\build-windows\Debug\network_transport_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\intrade_bar_api_response_test.exe --gtest_brief=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\trade_result_query_test.exe --gtest_brief=1

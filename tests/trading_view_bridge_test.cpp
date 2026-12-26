@@ -87,6 +87,14 @@ nlohmann::json post_signal(
 
 } // namespace
 
+TEST(TradingViewExtensionBridge, RequiresAParsableHttpBindAddress) {
+    auto config = test_config();
+    config.address = "localhost";
+    EXPECT_TRUE(config.validate().first);
+    config.address = "not-an-address";
+    EXPECT_FALSE(config.validate().first);
+}
+
 TEST(TradingViewExtensionBridge, BindFailureFinalizesLifecycleAndAllowsRestart) {
     asio::io_context io_context;
     asio::ip::tcp::acceptor occupied_port(io_context);

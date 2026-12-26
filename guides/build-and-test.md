@@ -24,6 +24,47 @@ top-level project. When used via `add_subdirectory()`, prefer the prefixed
 `OPTIONX_*` names so parent-project cache variables do not accidentally affect
 this library.
 
+## Сетевые зависимости
+
+OptionX использует Kurlyk `v1.2.0` (`509a5fc2`) и форки LimiNode:
+Simple-Web-Server (`eff07fe0`), Simple-WebSocket-Server `v2.0.3-ln.2`
+(`858dd176`). У OptionX есть и серверные мосты, поэтому здесь выбран
+исправленный выпуск WS с обновлённым shutdown вместо более раннего
+снимка из Kurlyk. Standalone Asio 1.34.2 соответствует remote fallback
+Kurlyk. Вложенные зависимости Kurlyk для этой сборки не требуются.
+
+После обновления gitlinks синхронизируйте URL и создайте **новый**
+каталог сборки. Не подмешивайте старые `include`, `lib` или DLL из PATH:
+
+```bash
+git submodule sync --recursive
+git submodule update --init --recursive
+cmake -S . -B .build/transport -DOPTIONX_BUILD_DEPS=ON -DOPTIONX_BUILD_TESTS=ON
+cmake --build .build/transport --config Debug --target network_transport_test
+```
+
+Для `OPTIONX_DEPS_BUILD_DIR` пересоберите и сам комплект. Не помещайте
+исходный каталог HTTP-сервера перед общим `include`: имена и include guards
+общих заголовков двух форков совпадают, но их содержимое различается.
+CMake берёт HTTP-классы из HTTP-форка, а общие заголовки и WS-классы
+из WS-форка. Адрес слушателя должен быть числовым IP или `localhost`
+(`127.0.0.1`); `[::1]` нормализуется в `::1`. Нераспознанный адрес
+отклоняется до запуска. Ограничения на удалённое подключение сохраняются.
+
+Windows x64: MSVC и MinGW используют `lib/libcurl.dll.a` и
+`bin/libcurl-x64.dll` из curl 8.24.0 (`6b3207de`). Внутренние библиотеки
+и заголовки LibreSSL из пакета curl не заменяют OpenSSL 3.5.8 для WSS.
+Родительский `CURL::libcurl` имеет приоритет; Linux использует системные
+пакеты. Тест `network_transport_test` проверяет загруженную версию curl
+при сборке со встроенным Windows-комплектом, без сетевых запросов.
+
+**HTTPS на Windows:** в снимке curl нет набора корневых сертификатов.
+По умолчанию Kurlyk ищет доверенный `curl-ca-bundle.crt` рядом с EXE.
+При поставке приложения разместите там актуальный CA-файл из доверенного
+источника. Для примеров и тестов его можно положить в `bin` комплекта
+зависимостей перед сборкой EXE: `cmake/copy_runtime_dlls.cmake` копирует
+и этот файл. Локальные HTTP-тесты не проверяют доверие к внешним HTTPS-сайтам.
+
 ## Baseline Commands
 
 Полная локальная сборка с зависимостями:

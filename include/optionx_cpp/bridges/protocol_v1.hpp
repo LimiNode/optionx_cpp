@@ -29,7 +29,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include <server_http.hpp>
+#include "detail/BridgeHttpServer.hpp"
 #include <server_ws.hpp>
 #if defined(_WIN32)
 #include <SimpleNamedPipe/NamedPipeServer.hpp>
