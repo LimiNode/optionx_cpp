@@ -52,7 +52,7 @@ jobs:
         run: |
           $env:PATH = "$PWD\build-windows\bin;$PWD\build-windows\Debug;$env:PATH"
           $tests = @('trade_record_db_test', 'trade_record_stats_test', 'trade_record_storage_test',
-                     'trade_id_test', 'signal_record_db_test', 'history_migration_test')
+                     'trade_id_test', 'signal_record_db_test', 'history_migration_test', 'trade_history_consumer_test')
           cmake --build build-windows --config Debug --target @tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($test in $tests) {

@@ -28,6 +28,17 @@ namespace optionx::storage {
     /// \brief Normalized snapshots in input order, empty on rollback.
     using TradeRecordDBBatchWriteResult = StorageListResult<TradeRecord>;
 
+    /// \struct TradeRecordDBStatsResult
+    /// \brief A complete selected report, or a status with no partial metrics.
+    struct TradeRecordDBStatsResult {
+        TradeRecordDBStatus status = TradeRecordDBStatus::NOT_OPEN;
+        TradeStats stats;
+        std::string message;
+
+        bool ok() const noexcept { return status == TradeRecordDBStatus::SUCCESS; }
+        explicit operator bool() const noexcept { return ok(); }
+    };
+
     /// \brief Result of a single-record TradeRecord read operation.
     using TradeRecordDBReadResult = StorageReadResult<TradeRecord>;
 

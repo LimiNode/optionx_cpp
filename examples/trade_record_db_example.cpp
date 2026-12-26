@@ -90,6 +90,7 @@ int main() {
     optionx::TradeRecordQuery page;
     page.selection.stop_ms = open_timestamp + 1;
     page.selection.start_ms = page.selection.stop_ms - 7LL * 86400000;
+    page.selection.time_field = optionx::TradeRecordTimeField::PLACE_DATE;
     page.selection.filter.signal_ids = {request.signal_id};
     page.selection.filter.trade_currencies = {optionx::CurrencyType::USD};
     page.selection.filter.excluded_symbols = {"BTCUSD"};
@@ -100,7 +101,29 @@ int main() {
         std::cerr << "Cannot read history: " << listed.message << '\n';
         return 1;
     }
-    std::cout << "Weekly page: " << listed.records.size() << '\n';
+    std::cout << "Weekly page by placement: " << listed.records.size() << '\n';
+
+    // Reuse the week and predicates, not the page limit or order.
+    optionx::TradeStatsQuery query;
+    query.selection = page.selection;
+    query.group_by = {optionx::TradeStatsGroup::SYMBOL, optionx::TradeStatsGroup::SIGNAL_NAME};
+    // Both legs were placed before the cutoff but closed one minute later.
+    // AUTO would prefer placement here. Use CLOSE_DATE for realized weekly results.
+    using Time = optionx::TradeRecordTimeField;
+    for (auto axis : {Time::PLACE_DATE, Time::CLOSE_DATE}) {
+        query.selection.time_field = axis;
+        const auto report = db.get_stats(query);
+        if (!report.ok()) {
+            std::cerr << "Statistics failed: " << report.message << '\n';
+            return 1;
+        }
+        std::cout << (axis == Time::PLACE_DATE ? "Placed" : "Closed")
+                  << " during the week: " << report.stats.total.trades << '\n';
+        for (const auto& entry : report.stats.by_symbol) {
+            std::cout << entry.first << " weekly net: " << entry.second.total_profit
+                      << ", win rate: " << entry.second.winrate << '\n';
+        }
+    }
 
     std::cout << "Updated state to WIN, profit: " << written.records.front().profit << std::endl;
 

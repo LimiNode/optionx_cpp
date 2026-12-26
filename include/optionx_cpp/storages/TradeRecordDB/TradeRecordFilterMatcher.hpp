@@ -79,6 +79,7 @@ namespace optionx::storage {
             if (filter.only_terminal && !optionx::is_terminal_trade_state(record.trade_state)) return false;
             if (filter.only_non_terminal && optionx::is_terminal_trade_state(record.trade_state)) return false;
 
+            if (filter.only_last_in_group && !record.last_in_group()) return false;
             if (filter.only_first_mm_step && record.mm_step != 0) return false;
 
             // Scalar range checks
