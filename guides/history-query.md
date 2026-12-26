@@ -20,8 +20,18 @@ if (!result.ok()) throw std::runtime_error(result.message);
 // A successful empty list is normal.
 ```
 
-`upsert(record)` replaces a snapshot. `upsert_batch({first, second})`
-applies exactly that operation in order, within one MDBX write transaction.
+`upsert(record)` replaces a complete snapshot, not individual fields.
+When `trade_id == 0` and a positive UID or scoped broker identity selects
+an existing trade, the new snapshot may fill gaps but must confirm every
+known identity field. Omitting or changing a positive UID, request hash,
+signal, account, platform, account type, broker ID or hash, symbol, currency,
+direction or option type returns `INVALID_ARGUMENT`. For example, a missing
+signal cannot break the link to signal 99 before a later update claims 100.
+For an intentional replacement, verify the owner and supply its physical
+`trade_id`. A positive UID belonging to another trade still cannot be reused.
+
+`upsert_batch({first, second})` applies that same rule in order, within one
+MDBX write transaction.
 The returned `StorageListResult<TradeRecord>` contains each normalized
 snapshot in input order. Further rows see previous rows; a repeated ID
 updates that same physical trade. The final snapshot wins. An empty batch

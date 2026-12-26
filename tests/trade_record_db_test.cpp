@@ -416,6 +416,37 @@ TEST(TradeRecordDBTest, FailedLastRowRollsBackIdsIndexesAndPriorUpdates) {
     EXPECT_EQ(db.get_trade_id(), 18u);
 }
 
+TEST(TradeRecordDBTest, SparseBrokerMatchRollsBackEarlierBatchRows) {
+    const auto config = make_config("trade_record_sparse_rollback");
+    auto original = make_record(11, 1712345600125, 402, "");
+    original.trade_id = 77;
+    original.signal_id = 99;
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(original).ok());
+        auto other = make_record(13, 1712345600200, 403, "");
+        auto sparse = original;
+        sparse.trade_id = 0;
+        sparse.unique_id = 0;
+        sparse.signal_id = 0;
+        sparse.order_type = optionx::OrderType::UNKNOWN;
+        auto replacement = sparse;
+        replacement.unique_id = 12;
+        replacement.signal_id = 100;
+        replacement.order_type = optionx::OrderType::SELL;
+        const auto result = db.upsert_batch({other, sparse, replacement});
+        EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        EXPECT_TRUE(result.records.empty());
+    }
+    TradeRecordDB db(config);
+    EXPECT_EQ(db.count(), 1u);
+    EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), original.to_bytes());
+    EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+    EXPECT_EQ(db.find_by_uid(12).status, TradeRecordDBStatus::NOT_FOUND);
+    EXPECT_EQ(db.find_by_uid(13).status, TradeRecordDBStatus::NOT_FOUND);
+    EXPECT_EQ(db.get_trade_id(), 78u);
+}
+
 TEST(TradeRecordDBTest, BrokerConflictOnSecondRowRollsBackFirstReservationAndIndexes) {
     const auto config = make_config("trade_batch_broker_conflict");
     auto original = make_record(11, 1712345600125, 402, "");
