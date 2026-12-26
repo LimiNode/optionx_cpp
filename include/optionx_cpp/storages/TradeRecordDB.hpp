@@ -152,8 +152,12 @@ namespace optionx::storage {
         /// then a newly reserved linear trade_id. Positive UIDs are unique per physical
         /// request in this DB; use signal_id for multiple legs. Conflicting correlations
         /// or ambiguous broker matches return INVALID_ARGUMENT without committing.
-        /// The stored snapshot is not field-merged;
-        /// incoming data replaces the previous record.
+        /// An inferred update can fill gaps but must retain known identity evidence:
+        /// positive unique_id, unique_hash, signal_id, account_id, platform_type,
+        /// account_type, option_id, option_hash, symbol, currency, order_type and
+        /// option_type. Clearing known evidence also returns INVALID_ARGUMENT.
+        /// Use an explicit trade_id for intentional replacement after verifying ownership.
+        /// Each accepted snapshot replaces the previous record in full.
         TradeRecordDBWriteResult upsert(TradeRecord record);
 
         /// \brief Writes a record that already has a trade_id.
