@@ -37,16 +37,16 @@ void expect_series(
         std::uint64_t max_loss,
         std::uint64_t total_win,
         std::uint64_t total_loss,
-        std::uint64_t avg_win,
-        std::uint64_t avg_loss,
+        double avg_win,
+        double avg_loss,
         std::uint64_t current,
         bool current_is_win) {
     EXPECT_EQ(series.max_win_series, max_win);
     EXPECT_EQ(series.max_loss_series, max_loss);
     EXPECT_EQ(series.total_win_series, total_win);
     EXPECT_EQ(series.total_loss_series, total_loss);
-    EXPECT_EQ(series.avg_win_series, avg_win);
-    EXPECT_EQ(series.avg_loss_series, avg_loss);
+    EXPECT_DOUBLE_EQ(series.avg_win_series, avg_win);
+    EXPECT_DOUBLE_EQ(series.avg_loss_series, avg_loss);
     EXPECT_EQ(series.current_series, current);
     EXPECT_EQ(series.current_is_win, current_is_win);
 }
@@ -1427,7 +1427,7 @@ TEST(TradeStatsQueryTest, WeeklyPlacementAndCloseSelectionsDifferAtMondayBoundar
     }
 }
 
-TEST(TradeStatsQueryTest, LegacyIntegerAveragesTruncateBothKindsOfStreaks) {
+TEST(TradeStatsQueryTest, StreakAveragesRetainFractionalLengthsOnBothSides) {
     StatsQuery q;
     q.metrics = {Metric::SERIES};
     for (auto majority : {State::WIN, State::LOSS}) {
@@ -1442,9 +1442,23 @@ TEST(TradeStatsQueryTest, LegacyIntegerAveragesTruncateBothKindsOfStreaks) {
         const bool wins = majority == State::WIN;
         const auto runs = wins ? stats.series.total_win_series : stats.series.total_loss_series;
         ASSERT_EQ(runs, 2u);
-        EXPECT_EQ(wins ? stats.series.avg_win_series : stats.series.avg_loss_series, 1u);
-        const auto outcomes = wins ? stats.total.wins : stats.total.losses;
-        EXPECT_DOUBLE_EQ(static_cast<double>(outcomes) / static_cast<double>(runs), 1.5);
+        EXPECT_DOUBLE_EQ(stats.series.avg_win_series, wins ? 1.5 : 1.0);
+        EXPECT_DOUBLE_EQ(stats.series.avg_loss_series, wins ? 1.0 : 1.5);
+    }
+}
+
+TEST(TradeStatsQueryTest, AbsentStreaksHaveZeroMean) {
+    StatsQuery q;
+    q.metrics = {Metric::SERIES};
+    const auto empty = TradeStatsCalculator::summarize({}, q);
+    EXPECT_DOUBLE_EQ(empty.series.avg_win_series, 0.0);
+    EXPECT_DOUBLE_EQ(empty.series.avg_loss_series, 0.0);
+    for (auto state : {State::WIN, State::LOSS}) {
+        const bool wins = state == State::WIN;
+        const auto row = make_win_record(1, 1000, 10.0, wins ? 8.0 : -10.0, "EURUSD", state);
+        const auto stats = TradeStatsCalculator::summarize({row}, q);
+        EXPECT_DOUBLE_EQ(stats.series.avg_win_series, wins ? 1.0 : 0.0);
+        EXPECT_DOUBLE_EQ(stats.series.avg_loss_series, wins ? 0.0 : 1.0);
     }
 }
 

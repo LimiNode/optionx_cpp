@@ -434,8 +434,8 @@ namespace optionx::storage {
             series.max_loss_series = max_l;
             series.total_win_series = count_w;
             series.total_loss_series = count_l;
-            series.avg_win_series = (count_w > 0) ? (total_w_len / count_w) : 0;
-            series.avg_loss_series = (count_l > 0) ? (total_l_len / count_l) : 0;
+            series.avg_win_series = count_w ? static_cast<double>(total_w_len) / count_w : 0.0;
+            series.avg_loss_series = count_l ? static_cast<double>(total_l_len) / count_l : 0.0;
             series.current_series = (cur_win > 0) ? cur_win : cur_loss;
             series.current_is_win = (cur_win > 0);
         }

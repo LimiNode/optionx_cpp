@@ -76,8 +76,8 @@ namespace optionx {
     struct TradeSeriesStats {
         std::uint64_t max_win_series = 0;
         std::uint64_t max_loss_series = 0;
-        std::uint64_t avg_win_series = 0;
-        std::uint64_t avg_loss_series = 0;
+        double avg_win_series = 0.0;  ///< Mean winning run length, zero when there are no wins.
+        double avg_loss_series = 0.0; ///< Mean losing run length, zero when there are no losses.
         std::uint64_t total_win_series = 0;
         std::uint64_t total_loss_series = 0;
         std::uint64_t current_series = 0;

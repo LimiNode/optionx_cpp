@@ -80,25 +80,20 @@ moves cash realization to placement.
 
 ### Streak averages
 
-Request `SERIES` for run counts. The current `TradeSeriesStats` fields
-`avg_win_series` and `avg_loss_series` are unsigned integers: lengths 1
-and 2 give 1, not 1.5. For a fractional mean on today's API, divide the
-matching outcome count by its run count in floating point:
+Request `SERIES` for run counts and mean lengths. `WIN, LOSS, WIN, WIN`
+has winning runs of lengths 1 and 2, so the mean is 1.5. A side with
+no runs has mean 0.0.
 
 ```cpp
-const auto mean = [](std::uint64_t outcomes, std::uint64_t runs) {
-    return runs ? static_cast<double>(outcomes) / static_cast<double>(runs) : 0.0;
-};
-const double win_length = mean(stats.total.wins, stats.series.total_win_series);
-const double loss_length = mean(stats.total.losses, stats.series.total_loss_series);
+const double win_length = stats.series.avg_win_series;
+const double loss_length = stats.series.avg_loss_series;
 ```
 
-Proposal only: at a versioned DTO change, make both averages `double` and
-cast before division, keeping zero for no runs. This changes type-sensitive
-code, overloads, formatting and binary interpretation even on targets with
-equal field sizes. Rebuild consumers together and review their serializers.
-The calculation above is the compatible alternative; no history migration
-or DTO change is needed now.
+**DTO change:** `TradeSeriesStats::avg_win_series` and `avg_loss_series`
+changed from `std::uint64_t` to `double`. Rebuild consumers together and
+check overloads, formatting and external serializers, even where both types
+have the same size. Counts and maxima remain integral. These fields are
+computed, not stored in trade records; no MDBX migration is needed for them.
 
 ## Money and ordering
 
