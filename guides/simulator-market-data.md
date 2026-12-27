@@ -95,8 +95,12 @@ alternatives use the explicit SIM-3C configuration, never hidden defaults.
   Both the binding and core age limits apply; the stricter wins. Defaults are
   zero age, requiring the exact timestamp.
 - BID/ASK/MID/REFERENCE and fixed decimals (0..8) are explicit. MID requires a
-  valid positive noncrossed bid/ask pair. Finite positive prices are converted
-  with existing `utils::to_fixed_point` rounding, after int64 range checks.
+  valid positive noncrossed bid/ask pair. For prices that round-trip onto
+  the declared decimal grid with ask below 2^52 units, MID uses integer
+  sides and rounds a positive half-tick up. Equal decimal midpoints remain
+  equal across spread changes. Otherwise the floating midpoint is rounded
+  once, without pre-rounding its sides. Other prices retain the existing
+  `utils::to_fixed_point` rounding after int64 range checks.
   Tick batch precision must match the configuration; mismatch blocks the book.
 - Quote evidence retains stable provider key, runtime provider instance,
   binding generation, chosen side, precision and observation ID. Once open,
