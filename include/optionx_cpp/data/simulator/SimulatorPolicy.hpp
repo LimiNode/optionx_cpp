@@ -6,6 +6,7 @@
 /// \brief Public rule configuration and pure policy validation.
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -44,7 +45,7 @@ namespace optionx {
     /// \brief Fields a rule can override independently; money uses native minor units.
     struct SimulatorRuleOverrides {
         std::optional<bool> available;
-        std::optional<std::int64_t> payout_ppm;
+        std::optional<double> payout; ///< Net return ratio: 0.75 means 75% of the stake.
         std::optional<std::int64_t> min_stake_minor;
         std::optional<std::int64_t> max_stake_minor;
         std::optional<std::uint32_t> max_active_global;
@@ -52,7 +53,10 @@ namespace optionx {
 
         void apply_to(SimulatorRuleOverrides& target) const noexcept {
             if (available) target.available = available;
-            if (payout_ppm) target.payout_ppm = payout_ppm;
+            if (payout) {
+                target.payout = payout;
+                target.m_compiled_payout = m_compiled_payout;
+            }
             if (min_stake_minor) target.min_stake_minor = min_stake_minor;
             if (max_stake_minor) target.max_stake_minor = max_stake_minor;
             if (max_active_global) target.max_active_global = max_active_global;
@@ -61,12 +65,16 @@ namespace optionx {
 
         bool overlaps_fields(const SimulatorRuleOverrides& other) const noexcept {
             return (available && other.available) ||
-                   (payout_ppm && other.payout_ppm) ||
+                   (payout && other.payout) ||
                    (min_stake_minor && other.min_stake_minor) ||
                    (max_stake_minor && other.max_stake_minor) ||
                    (max_active_global && other.max_active_global) ||
                    (max_active_symbol && other.max_active_symbol);
         }
+
+    private:
+        friend class SimulatorPolicy;
+        std::int64_t m_compiled_payout = 0; // Read only from frozen rules.
     };
 
     /// \brief Optional selector dimensions; unset dimensions match every request.
@@ -127,6 +135,7 @@ namespace optionx {
     struct SimulatorPolicyResult {
         SimulatorPolicyError error = SimulatorPolicyError::NONE;
         SimulatorRuleOverrides values;
+        std::optional<std::int64_t> payout_ppm; ///< Frozen execution evidence, not a configuration knob.
         std::vector<std::string> applied_rule_ids;
     };
 
@@ -242,7 +251,7 @@ namespace optionx {
                                     rule->overrides.apply_to(values);
                                 }
                             }
-                            if (!valid_values(values) || !values.payout_ppm ||
+                            if (!valid_values(values) || !values.payout ||
                                 !values.min_stake_minor || !values.max_stake_minor) {
                                 return SimulatorPolicyError::INVALID_CONFIG;
                             }
@@ -265,6 +274,20 @@ namespace optionx {
 
     private:
         friend class platforms::simulator::SimulatorPolicySnapshot;
+
+        static std::int64_t quantize(double ratio) noexcept {
+            // valid_values guarantees round(ratio * 10^6) is in [0, 2^63).
+            return static_cast<std::int64_t>(std::round(ratio * 1000000.0));
+        }
+
+        void compile_payouts() noexcept {
+            const auto compile = [](SimulatorRuleOverrides& values) {
+                if (values.payout) values.m_compiled_payout = quantize(*values.payout);
+            };
+            compile(defaults);
+            for (auto& symbol : symbols) compile(symbol.second);
+            for (auto& rule : rules) compile(rule.overrides);
+        }
 
         SimulatorPolicyResult resolve_validated(const SimulatorPolicyRequest& request,
                                                 bool ordered) const {
@@ -302,11 +325,15 @@ namespace optionx {
                 rule->overrides.apply_to(result.values);
                 result.applied_rule_ids.push_back(rule->id);
             }
-            if (!valid_values(result.values) || !result.values.payout_ppm ||
+            if ((!ordered && !valid_values(result.values)) || !result.values.payout ||
                 !result.values.min_stake_minor || !result.values.max_stake_minor) {
                 result.error = SimulatorPolicyError::INVALID_CONFIG;
-            } else if (result.values.available && !*result.values.available) {
-                result.error = SimulatorPolicyError::UNAVAILABLE;
+            } else {
+                result.payout_ppm = ordered ? result.values.m_compiled_payout
+                                            : quantize(*result.values.payout);
+                if (result.values.available && !*result.values.available) {
+                    result.error = SimulatorPolicyError::UNAVAILABLE;
+                }
             }
             return result;
         }
@@ -328,7 +355,8 @@ namespace optionx {
         }
 
         static bool valid_values(const SimulatorRuleOverrides& values) noexcept {
-            return (!values.payout_ppm || *values.payout_ppm >= 0) &&
+            return (!values.payout || (std::isfinite(*values.payout) && *values.payout >= 0.0 &&
+                    *values.payout * 1000000.0 < 0x1p63)) &&
                    (!values.min_stake_minor || *values.min_stake_minor > 0) &&
                    (!values.max_stake_minor || *values.max_stake_minor > 0) &&
                    (!values.min_stake_minor || !values.max_stake_minor ||

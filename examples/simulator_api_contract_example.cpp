@@ -4,19 +4,31 @@
 int main() {
     using namespace optionx;
     using namespace optionx::platforms;
-    SimulatorPolicy policy;
-    policy.defaults.payout_ppm=750000;
-    policy.defaults.min_stake_minor=100; policy.defaults.max_stake_minor=10000;
-    policy.defaults.max_active_global=2; policy.defaults.max_active_symbol=2;
-    policy.allowed_expiry={1,60}; policy.symbols["EURUSD"]={};
-    const auto validated=SimulatorPolicySnapshot::create(policy);
-    if(!validated) return 1;
-    SimulatorAccountConfig account{"paper-account",CurrencyType::USD,2,100000};
-    SimulatorDtoMapper mapper({"example-instance",11,"example-run-1"},account);
-    SimulatorCore core(account,{0,100,0,8},*validated,
-        SimulatorQuoteFixture({{"EURUSD",0,100},{"EURUSD",1000,101}}));
+    simulator::Config config;
+    config.identity.instance_id = "example-instance";
+    config.identity.account_id = 11;
+    config.identity.run_id = "example-run-1";
+    config.account.account_id = "paper-account";
+    config.account.currency = CurrencyType::USD;
+    config.account.money_decimals = 2;
+    config.account.initial_balance_minor = 100000;
+    config.execution.response_delay_ms = 100;
+    config.execution.max_records = 8;
+    config.policy.defaults.payout = 0.75;
+    config.policy.defaults.min_stake_minor = 100;
+    config.policy.defaults.max_stake_minor = 10000;
+    config.policy.defaults.max_active_global = 2;
+    config.policy.defaults.max_active_symbol = 2;
+    config.policy.allowed_expiry = {1, 60};
+    config.policy.symbols["EURUSD"] = {};
+    const auto validated = SimulatorPolicySnapshot::create(config.policy);
+    if (!validated) return 1;
+    SimulatorDtoMapper mapper(config.identity, config.account);
+    SimulatorCore core(config.account, config.execution, *validated,
+        SimulatorQuoteFixture({{"EURUSD", 0, 100}, {"EURUSD", 1000, 101}}));
     auto request=std::make_unique<TradeRequest>();
-    request->trade_id=1; request->account_id=11;
+    request->trade_id = 1;
+    request->account_id = config.identity.account_id;
     request->account_type=AccountType::DEMO; request->currency=CurrencyType::USD;
     request->symbol="EURUSD"; request->option_type=OptionType::SPRINT;
     request->order_type=OrderType::BUY; request->amount=10; request->duration=1;
