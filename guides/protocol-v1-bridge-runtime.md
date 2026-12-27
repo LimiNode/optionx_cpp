@@ -81,6 +81,15 @@ application caches before shutdown/reset. The bridge still owns its transport
 state machine. `BridgeHost` itself is not a concurrent state machine; serialize
 calls to its hooks, provider and lifecycle methods in application code.
 
+When an admitted HTTP command callback requests shutdown, the bridge closes
+admission and explicitly queues the buffered reply before the handler returns.
+After the last admitted handler exits, the finalizer gives outstanding shutdown
+replies one shared second to complete before stopping the HTTP transport. Write
+errors also release the wait. This is a best-effort local write barrier, not
+confirmation that a peer received the result. A disconnect or timeout is not
+proof that the command failed. Do not retry a trade on that basis alone.
+Normal owner shutdown and WebSocket delivery do not gain a delivery guarantee.
+
 `examples/protocol_v1_bridge_smoke.cpp` is the executable version of this
 flow. It starts both transports, publishes a demo account snapshot, and in
 `--self-test` mode sends:

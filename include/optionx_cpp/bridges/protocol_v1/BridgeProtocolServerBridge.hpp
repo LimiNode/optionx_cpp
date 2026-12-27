@@ -83,6 +83,7 @@ namespace optionx::bridges::protocol_v1 {
             std::string stream_id;
             std::size_t operation_cache_bytes = 0;
             std::size_t active_transport_callbacks = 0;
+            std::size_t pending_shutdown_replies = 0;
             std::uint64_t event_seq = 0;
             std::uint64_t lifecycle_generation = 0;
             std::uint64_t stopping_generation = 0;
@@ -101,6 +102,7 @@ namespace optionx::bridges::protocol_v1 {
             std::function<void()> after_http_ready_test_hook;
             std::function<void()> after_http_post_ready_failure_rollback_test_hook;
             std::function<void()> before_running_test_hook;
+            std::function<void(std::function<void()>)> defer_reply_completion_test_hook;
 #endif
         };
 
@@ -135,10 +137,12 @@ namespace optionx::bridges::protocol_v1 {
                     if (m_state->active_transport_callbacks > 0) {
                         --m_state->active_transport_callbacks;
                     }
-                    should_drain =
-                        m_state->active_transport_callbacks == 0 &&
+                    if (m_state->active_transport_callbacks == 0 &&
                         m_state->transport_callback_admission_closed &&
-                        m_state->pending_callback_shutdown;
+                        m_state->pending_callback_shutdown) {
+                        should_drain = m_state->async_shutdown_finalizer;
+                        if (!should_drain) m_state->lifecycle_cv.notify_all();
+                    }
                 }
                 if (should_drain) {
                     BridgeProtocolServerBridge::drain_pending_callback_shutdown(m_state);
@@ -243,6 +247,7 @@ namespace optionx::bridges::protocol_v1 {
             std::function<void()> after_http_ready;
             std::function<void()> after_http_post_ready_failure_rollback;
             std::function<void()> before_running;
+            std::function<void(std::function<void()>)> defer_reply_completion;
         };
 
         void set_test_hooks(TestHooks hooks) {
@@ -252,6 +257,12 @@ namespace optionx::bridges::protocol_v1 {
             m_state->after_http_post_ready_failure_rollback_test_hook =
                 std::move(hooks.after_http_post_ready_failure_rollback);
             m_state->before_running_test_hook = std::move(hooks.before_running);
+            m_state->defer_reply_completion_test_hook = std::move(hooks.defer_reply_completion);
+        }
+
+        std::size_t pending_shutdown_replies_for_test() const {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            return m_state->pending_shutdown_replies;
         }
 
         void simulate_http_post_ready_start_failure_for_test(std::string message) {
@@ -474,6 +485,14 @@ namespace optionx::bridges::protocol_v1 {
                     m_state->pending_callback_shutdown_generation = stopping_generation;
                     m_state->lifecycle_cv.notify_all();
                 } else {
+                    // A callback may already have requested shutdown in Starting.
+                    // The owner still joins synchronously, after admitted routes
+                    // have finished registering their shutdown replies.
+                    if (m_state->pending_callback_shutdown) {
+                        m_state->lifecycle_cv.wait(lock, [&] {
+                            return m_state->active_transport_callbacks == 0;
+                        });
+                    }
                     collect_shutdown_handles_locked(
                         m_state,
                         current_id,
@@ -560,7 +579,8 @@ namespace optionx::bridges::protocol_v1 {
 
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
-                if (!state->pending_callback_shutdown ||
+                if (!state->async_shutdown_finalizer ||
+                    !state->pending_callback_shutdown ||
                     !state->transport_callback_admission_closed ||
                     state->active_transport_callbacks != 0 ||
                     state->phase != RuntimePhase::Stopping ||
@@ -622,6 +642,17 @@ namespace optionx::bridges::protocol_v1 {
                 const bool notify_stopped,
                 const std::uint64_t stopping_generation) {
             if (http_server) {
+                // The finalizer, never the HTTP worker, gives all shutdown replies
+                // one shared deadline. A lost completion must not wedge join.
+                {
+                    std::unique_lock<std::mutex> lock(state->mutex);
+                    if (state->pending_shutdown_replies != 0) {
+                        state->lifecycle_cv.wait_for(lock, std::chrono::seconds(1), [&] {
+                            return state->pending_shutdown_replies == 0;
+                        });
+                        state->pending_shutdown_replies = 0;
+                    }
+                }
                 http_server->stop();
             }
             if (ws_server) {
@@ -1078,7 +1109,47 @@ namespace optionx::bridges::protocol_v1 {
                         return;
                     }
                     handle_http_command(config, response, request);
+                    send_shutdown_reply(m_state, response);
                 };
+        }
+
+        static void send_shutdown_reply(
+                const std::shared_ptr<RuntimeState>& state,
+                const std::shared_ptr<HttpServer::Response>& response) {
+            std::uint64_t generation;
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (!state->pending_callback_shutdown) return;
+                generation = state->lifecycle_generation;
+                ++state->pending_shutdown_replies;
+            }
+            // SimpleWeb normally posts the buffered response after route exit.
+            // Send it while admission is still held; both success and failure
+            // release the barrier, without retaining the server or response.
+            const std::weak_ptr<RuntimeState> weak = state;
+            response->send([weak, generation](const SimpleWeb::error_code&) {
+                const auto complete = [weak, generation] {
+                    const auto live = weak.lock();
+                    if (!live) return;
+                    std::lock_guard<std::mutex> lock(live->mutex);
+                    if (live->lifecycle_generation != generation ||
+                        live->pending_shutdown_replies == 0) return;
+                    if (--live->pending_shutdown_replies == 0) {
+                        live->lifecycle_cv.notify_all();
+                    }
+                };
+#ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
+                if (const auto live = weak.lock()) {
+                    std::function<void(std::function<void()>)> defer;
+                    {
+                        std::lock_guard<std::mutex> lock(live->mutex);
+                        defer = live->defer_reply_completion_test_hook;
+                    }
+                    if (defer) return defer(complete);
+                }
+#endif
+                complete();
+            });
         }
 
         void configure_ws_routes(
