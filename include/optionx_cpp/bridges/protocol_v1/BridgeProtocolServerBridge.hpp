@@ -100,79 +100,34 @@ namespace optionx::bridges::protocol_v1 {
 #ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
             std::function<void()> after_http_ready_test_hook;
             std::function<void()> after_http_post_ready_failure_rollback_test_hook;
+            std::function<void()> before_running_test_hook;
 #endif
         };
 
-        inline static thread_local std::vector<const RuntimeState*> s_callback_stack;
-
         class CallbackScope final {
         public:
-            explicit CallbackScope(std::shared_ptr<RuntimeState> state)
-                : m_state(std::move(state)),
-                  m_identity(m_state.get()) {
-                if (m_identity) {
-                    s_callback_stack.push_back(m_identity);
+            enum class Kind { Local, Transport };
+
+            explicit CallbackScope(std::shared_ptr<RuntimeState> state, Kind kind = Kind::Local)
+                : m_state(std::move(state)), m_kind(kind) {
+                if (!m_state) return;
+                if (m_kind == Kind::Transport) {
+                    std::lock_guard<std::mutex> lock(m_state->mutex);
+                    if (m_state->transport_callback_admission_closed) return;
+                    ++m_state->active_transport_callbacks;
                 }
+                m_previous = s_current;
+                s_current = this;
+                m_admitted = true;
             }
+
+            CallbackScope(const CallbackScope&) = delete;
+            CallbackScope& operator=(const CallbackScope&) = delete;
 
             ~CallbackScope() {
-                if (!m_identity) {
-                    return;
-                }
-                if (!s_callback_stack.empty() &&
-                    s_callback_stack.back() == m_identity) {
-                    s_callback_stack.pop_back();
-                } else {
-                    const auto it = std::find(
-                        s_callback_stack.rbegin(),
-                        s_callback_stack.rend(),
-                        m_identity);
-                    if (it != s_callback_stack.rend()) {
-                        s_callback_stack.erase(std::next(it).base());
-                    }
-                }
-            }
-
-        private:
-            std::shared_ptr<RuntimeState> m_state;
-            const RuntimeState* m_identity = nullptr;
-        };
-
-        class TransportCallbackScope final {
-        public:
-            explicit TransportCallbackScope(std::shared_ptr<RuntimeState> state)
-                : m_state(std::move(state)),
-                  m_identity(m_state.get()) {
-                if (!m_identity) {
-                    return;
-                }
-                {
-                    std::lock_guard<std::mutex> lock(m_state->mutex);
-                    if (m_state->transport_callback_admission_closed) {
-                        return;
-                    }
-                    ++m_state->active_transport_callbacks;
-                    m_admitted = true;
-                }
-                s_callback_stack.push_back(m_identity);
-            }
-
-            ~TransportCallbackScope() {
-                if (!m_admitted) {
-                    return;
-                }
-                if (!s_callback_stack.empty() &&
-                    s_callback_stack.back() == m_identity) {
-                    s_callback_stack.pop_back();
-                } else {
-                    const auto it = std::find(
-                        s_callback_stack.rbegin(),
-                        s_callback_stack.rend(),
-                        m_identity);
-                    if (it != s_callback_stack.rend()) {
-                        s_callback_stack.erase(std::next(it).base());
-                    }
-                }
+                if (!m_admitted) return;
+                s_current = m_previous;
+                if (m_kind != Kind::Transport) return;
 
                 bool should_drain = false;
                 {
@@ -194,9 +149,20 @@ namespace optionx::bridges::protocol_v1 {
                 return m_admitted;
             }
 
+            static bool contains(const RuntimeState* state) noexcept {
+                for (auto* frame = s_current; frame; frame = frame->m_previous) {
+                    if (frame->m_state.get() == state) return true;
+                }
+                return false;
+            }
+
         private:
+            // Frames have lexical lifetimes. Only a trivial pointer survives in
+            // TLS; MinGW must not destroy an owning vector at thread exit.
+            inline static thread_local const CallbackScope* s_current = nullptr;
+            const CallbackScope* m_previous = nullptr;
             std::shared_ptr<RuntimeState> m_state;
-            const RuntimeState* m_identity = nullptr;
+            Kind m_kind;
             bool m_admitted = false;
         };
 
@@ -276,6 +242,7 @@ namespace optionx::bridges::protocol_v1 {
         struct TestHooks {
             std::function<void()> after_http_ready;
             std::function<void()> after_http_post_ready_failure_rollback;
+            std::function<void()> before_running;
         };
 
         void set_test_hooks(TestHooks hooks) {
@@ -284,6 +251,7 @@ namespace optionx::bridges::protocol_v1 {
                 std::move(hooks.after_http_ready);
             m_state->after_http_post_ready_failure_rollback_test_hook =
                 std::move(hooks.after_http_post_ready_failure_rollback);
+            m_state->before_running_test_hook = std::move(hooks.before_running);
         }
 
         void simulate_http_post_ready_start_failure_for_test(std::string message) {
@@ -295,6 +263,10 @@ namespace optionx::bridges::protocol_v1 {
             notify_status(BridgeStatus::SERVER_START_FAILED, "http", std::move(message));
             shutdown_failed_start(generation);
             invoke_after_http_post_ready_failure_rollback_test_hook();
+        }
+
+        bool inside_callback_for_test() const noexcept {
+            return is_inside_callback();
         }
 
         std::uint64_t lifecycle_generation_for_test() const {
@@ -353,6 +325,9 @@ namespace optionx::bridges::protocol_v1 {
         void run() override {
             auto config = get_config_or_throw();
             std::uint64_t generation = 0;
+#ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
+            std::function<void()> before_running;
+#endif
 
             {
                 std::unique_lock<std::mutex> lock(m_state->mutex);
@@ -385,6 +360,9 @@ namespace optionx::bridges::protocol_v1 {
                 m_state->event_seq = 0;
                 m_state->stream_id = make_stream_id();
                 m_state->stop_notified = false;
+#ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
+                before_running = m_state->before_running_test_hook;
+#endif
                 m_state->pending_callback_shutdown = false;
                 m_state->transport_callback_admission_closed = false;
                 m_state->pending_callback_shutdown_generation = 0;
@@ -406,19 +384,25 @@ namespace optionx::bridges::protocol_v1 {
                         shutdown_for_generation(generation, true);
                         return;
                     }
-                    if (has_pending_callback_shutdown(generation)) {
-                        shutdown_for_generation(generation, true);
+                }
+#ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
+                if (before_running) before_running();
+#endif
+                {
+                    std::lock_guard<std::mutex> lock(m_state->mutex);
+                    if (m_state->phase != RuntimePhase::Starting ||
+                        m_state->lifecycle_generation != generation) {
+                        return;
+                    }
+                    // A callback can request shutdown until Running is published.
+                    // Test its request and publish under the same lock.
+                    if (!m_state->pending_callback_shutdown) {
+                        m_state->phase = RuntimePhase::Running;
+                        m_state->lifecycle_cv.notify_all();
                         return;
                     }
                 }
-                {
-                    std::lock_guard<std::mutex> lock(m_state->mutex);
-                    if (m_state->phase == RuntimePhase::Starting &&
-                        m_state->lifecycle_generation == generation) {
-                        m_state->phase = RuntimePhase::Running;
-                        m_state->lifecycle_cv.notify_all();
-                    }
-                }
+                shutdown_for_generation(generation, true);
             } catch (...) {
                 shutdown_for_generation(generation, true);
                 throw;
@@ -468,7 +452,7 @@ namespace optionx::bridges::protocol_v1 {
                     return;
                 }
 
-                if (is_inside_callback() &&
+                if (!require_generation && is_inside_callback() &&
                     m_state->phase == RuntimePhase::Starting) {
                     m_state->pending_callback_shutdown = true;
                     m_state->transport_callback_admission_closed = true;
@@ -715,10 +699,7 @@ namespace optionx::bridges::protocol_v1 {
         }
 
         bool is_inside_callback() const noexcept {
-            return std::find(
-                s_callback_stack.begin(),
-                s_callback_stack.end(),
-                m_state.get()) != s_callback_stack.end();
+            return CallbackScope::contains(m_state.get());
         }
 
         std::shared_ptr<BridgeProtocolServerConfig> get_config() const {
@@ -1087,7 +1068,7 @@ namespace optionx::bridges::protocol_v1 {
                 [this, config](
                     std::shared_ptr<HttpServer::Response> response,
                     std::shared_ptr<HttpServer::Request> request) {
-                    TransportCallbackScope scope(m_state);
+                    CallbackScope scope(m_state, CallbackScope::Kind::Transport);
                     if (!scope.admitted()) {
                         write_http_json(
                             response,
@@ -1120,7 +1101,7 @@ namespace optionx::bridges::protocol_v1 {
                 };
             endpoint.on_open =
                 [this, config](std::shared_ptr<WsServer::Connection> connection) {
-                    TransportCallbackScope scope(m_state);
+                    CallbackScope scope(m_state, CallbackScope::Kind::Transport);
                     if (!scope.admitted()) {
                         connection->send_close(1001, "server_stopping");
                         return;
@@ -1159,7 +1140,7 @@ namespace optionx::bridges::protocol_v1 {
                 [this, config](
                     std::shared_ptr<WsServer::Connection> connection,
                     std::shared_ptr<WsServer::InMessage> message) {
-                    TransportCallbackScope scope(m_state);
+                    CallbackScope scope(m_state, CallbackScope::Kind::Transport);
                     if (!scope.admitted()) {
                         send_ws_text(config, connection, server_stopping_response().dump(-1));
                         connection->send_close(1001, "server_stopping");
