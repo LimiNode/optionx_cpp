@@ -75,6 +75,21 @@ namespace optionx::storage {
             }
         }
 
+        /// \brief Anchor on time and non-state filters, not on the projected state.
+        static TradeRecordSelection population(TradeRecordSelection selection) {
+            selection.filter.trade_states.clear();
+            selection.filter.excluded_trade_states.clear();
+            selection.filter.only_terminal = false;
+            selection.filter.only_non_terminal = false;
+            return selection;
+        }
+
+        static std::int64_t border(const TradeRecordSelection& selection, std::int64_t latest) noexcept {
+            if (!selection.fix_stale_status) return 0;
+            const auto max_wait = (std::numeric_limits<std::int64_t>::max)() / 1000;
+            return latest - (std::min)(selection.wait_status_sec, max_wait) * 1000;
+        }
+
         /// \brief Shared status projection rule for vectors and MDBX snapshots.
         static bool is_stale(const TradeRecord& rec, std::int64_t stale_border) noexcept {
             if (stale_border <= 0 ||

@@ -1,7 +1,9 @@
 # Trade history: selection, pages and batches
 
 Use `<optionx_cpp/storages.hpp>` and [the offline example](../examples/trade_record_db_example.cpp).
-For v1 files read [the migration guide](history-migration.md) first.
+For v1 files read [the migration guide](history-migration.md) first. Use
+[`get_stats`](history-statistics.md) with the same selection for an unpaged
+report instead of aggregating a partial page.
 
 ## Primary operations
 
