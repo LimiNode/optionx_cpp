@@ -18,7 +18,11 @@ q.group_by = {optionx::TradeStatsGroup::SYMBOL};
 const auto result = db.get_stats(q);
 if (!result.ok()) throw std::runtime_error(result.message);
 for (const auto& entry : result.stats.by_symbol) {
-    std::cout << entry.first << ": " << entry.second.winrate << '\n';
+    const auto& rates = entry.second;
+    std::cout << entry.first << " win: " << rates.winrate
+              << ", decisive win: " << rates.decisive_winrate
+              << ", loss: " << rates.lossrate
+              << ", draw: " << rates.standoff_rate << '\n';
 }
 ```
 
@@ -42,11 +46,40 @@ selection, empty metrics, unknown metrics or dimensions and missing required
 rates return `INVALID_ARGUMENT`. Other storage or conversion failures can
 return `DB_ERROR`. Errors never publish partial statistics.
 
+## Outcome rates
+
+The same fractions apply to totals, BUY/SELL, every requested bucket and
+meta-reports. Let `settled = wins + losses + standoffs`. Each rate is zero
+when its own denominator is zero.
+
+| Field | Formula |
+| --- | --- |
+| `winrate` | `wins / settled` |
+| `decisive_winrate` | `wins / (wins + losses)` |
+| `lossrate` | `losses / settled` |
+| `standoff_rate` | `standoffs / settled` |
+| `result_rate` | `(settled + refunds) / trades` |
+
+A **standoff** (draw, ничья) is an explicit `TradeState::STANDOFF`, not
+an inference from zero profit. A technical refund is `REFUND`, not a draw.
+Refunds, cancellations, errors, unknown and pending states do not enter
+the four binary outcome rates. `trades` counts all rows admitted by the
+query, so `result_rate` still measures the share with a monetary result.
+
+For 60 wins, 30 losses and 10 draws the win, loss and draw rates are
+0.60, 0.30 and 0.10. They sum to one whenever there is a settled outcome.
+The decisive win rate is 60/90. For one win, one loss, one draw and one
+included open trade the win rate is 1/3 and the result rate is 3/4.
+
+**Pre-release API change:** callers that previously used `winrate` to
+exclude draws should use `decisive_winrate`. Rebuild consumers of
+`TradeWinrateStats` together. The new fields are derived; trade state
+values, serialization and MDBX records are unchanged.
+
 ## Request only the results you need
 
 The default is `WINRATE` and `PROFIT` with no groupings. Counts and rates
-are always available in `total`, `buy` and `sell`. Win rate is wins divided
-by wins plus losses, or zero without decisive outcomes. Pending snapshots
+are always available in `total`, `buy` and `sell`. Pending snapshots
 and errors are excluded by default. `config.include_non_terminal` and
 `config.include_errors` independently add them to counts, not money.
 Included errors break outcome streaks; pending rows do not.
@@ -82,7 +115,10 @@ moves cash realization to placement.
 
 Request `SERIES` for run counts and mean lengths. `WIN, LOSS, WIN, WIN`
 has winning runs of lengths 1 and 2, so the mean is 1.5. A side with
-no runs has mean 0.0.
+no runs has mean 0.0. A standoff breaks either streak and is not a loss:
+`WIN, WIN, STANDOFF, WIN, WIN, LOSS` has two winning runs of length two.
+A draw with a full stake return adds zero to net profit. Refunds also
+break streaks but do not count as draws.
 
 ```cpp
 const double win_length = stats.series.avg_win_series;
@@ -96,6 +132,11 @@ have the same size. Counts and maxima remain integral. These fields are
 computed, not stored in trade records; no MDBX migration is needed for them.
 
 ## Money and ordering
+
+When `PROFIT` is requested, `profit_factor` is gross profit divided by gross
+loss. Positive profit with no losses produces positive infinity. A zero
+numerator with no losses produces zero. Check `std::isfinite` before JSON
+export and represent an unbounded factor separately from a measured zero.
 
 - One native currency is sufficient. With multiple currencies request counts
   only, filter to one denomination or set an explicit valuation policy.

@@ -32,9 +32,12 @@ namespace optionx {
         std::uint64_t errors = 0;
         std::uint64_t trades = 0;
 
-        double winrate = 0.0;       ///< wins / (wins + losses), or 0 when denominator is 0.
+        double winrate = 0.0;       ///< wins / (wins + losses + standoffs).
         double result_rate = 0.0;   ///< (wins + losses + standoffs + refunds) / trades.
         double total_profit = 0.0;  ///< Valued result P&L when PROFIT is requested.
+        double decisive_winrate = 0.0; ///< wins / (wins + losses), excluding draws.
+        double lossrate = 0.0;         ///< losses / (wins + losses + standoffs).
+        double standoff_rate = 0.0;    ///< standoffs / (wins + losses + standoffs).
 
         /// \brief Counts one selected row. Pending rows have no outcome yet.
         void add(const TradeRecord& record, double profit = 0.0) {
@@ -53,12 +56,18 @@ namespace optionx {
             }
         }
 
-        /// \brief Recalculates derived rates after all adds are done.
+        /// \brief Recalculates rates after all adds. An empty denominator gives zero.
         void calc() noexcept {
             const auto decisive = wins + losses;
-            winrate = (decisive > 0) ? (static_cast<double>(wins) / static_cast<double>(decisive)) : 0.0;
-            const auto terminal = wins + losses + standoffs + refunds;
-            result_rate = (trades > 0) ? (static_cast<double>(terminal) / static_cast<double>(trades)) : 0.0;
+            const auto settled = decisive + standoffs;
+            const auto ratio = [](std::uint64_t count, std::uint64_t total) noexcept {
+                return total ? static_cast<double>(count) / static_cast<double>(total) : 0.0;
+            };
+            winrate = ratio(wins, settled);
+            decisive_winrate = ratio(wins, decisive);
+            lossrate = ratio(losses, settled);
+            standoff_rate = ratio(standoffs, settled);
+            result_rate = ratio(settled + refunds, trades);
         }
     };
 
@@ -122,7 +131,7 @@ namespace optionx {
         double total_profit = 0.0;            ///< Sum of net PnL across result-state trades.
         double gross_profit = 0.0;            ///< Sum of positive profits.
         double gross_loss = 0.0;              ///< Sum of negative profits (absolute).
-        double profit_factor = 0.0;           ///< gross_profit / gross_loss (0 when no loss).
+        double profit_factor = 0.0;           ///< Gross profit / gross loss. With no loss, +infinity for a gain and 0 otherwise.
 
         double average_amount = 0.0;          ///< total_volume / selected monetary result trades count.
         double average_profit = 0.0;          ///< total_profit / selected monetary result trades count.

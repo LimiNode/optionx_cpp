@@ -120,8 +120,12 @@ int main() {
         std::cout << (axis == Time::PLACE_DATE ? "Placed" : "Closed")
                   << " during the week: " << report.stats.total.trades << '\n';
         for (const auto& entry : report.stats.by_symbol) {
-            std::cout << entry.first << " weekly net: " << entry.second.total_profit
-                      << ", win rate: " << entry.second.winrate << '\n';
+            const auto& rates = entry.second;
+            std::cout << entry.first << " weekly net: " << rates.total_profit
+                      << ", win rate: " << rates.winrate
+                      << ", decisive win rate: " << rates.decisive_winrate
+                      << ", loss rate: " << rates.lossrate
+                      << ", standoff rate: " << rates.standoff_rate << '\n';
         }
     }
 
