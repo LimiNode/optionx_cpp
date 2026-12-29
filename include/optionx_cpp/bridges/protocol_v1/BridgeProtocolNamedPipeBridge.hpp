@@ -26,6 +26,26 @@ namespace optionx::bridges::protocol_v1 {
             Stopping
         };
 
+#       if defined(_WIN32)
+        struct StopDelivery {
+            std::thread worker;
+            std::promise<void> synchronous_done;
+            std::once_flag joined;
+
+            void wait() {
+                std::call_once(joined, [this] {
+                    if (worker.joinable()) worker.join();
+                    else synchronous_done.get_future().wait();
+                });
+            }
+
+            ~StopDelivery() {
+                // A callback may release the last owner on the worker itself.
+                if (worker.joinable()) worker.detach();
+            }
+        };
+#       endif
+
         struct RuntimeState {
             std::mutex mutex;
             std::condition_variable lifecycle_cv;
@@ -49,90 +69,42 @@ namespace optionx::bridges::protocol_v1 {
             bool transport_callback_admission_closed = false;
 #           if defined(_WIN32)
             std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server;
+            std::shared_ptr<StopDelivery> stopped_delivery;
             std::set<int> client_ids;
 #           endif
         };
 
-        inline static thread_local std::vector<const RuntimeState*> s_callback_stack;
-
         class CallbackScope final {
         public:
-            explicit CallbackScope(std::shared_ptr<RuntimeState> state)
-                : m_state(std::move(state)),
-                  m_identity(m_state.get()) {
-                if (m_identity) {
-                    s_callback_stack.push_back(m_identity);
-                }
-            }
+            enum class Kind { Local, Transport };
 
-            ~CallbackScope() {
-                if (!m_identity) {
-                    return;
-                }
-                if (!s_callback_stack.empty() &&
-                    s_callback_stack.back() == m_identity) {
-                    s_callback_stack.pop_back();
-                    return;
-                }
-                const auto it = std::find(
-                    s_callback_stack.rbegin(),
-                    s_callback_stack.rend(),
-                    m_identity);
-                if (it != s_callback_stack.rend()) {
-                    s_callback_stack.erase(std::next(it).base());
-                }
-            }
-
-        private:
-            std::shared_ptr<RuntimeState> m_state;
-            const RuntimeState* m_identity = nullptr;
-        };
-
-        class TransportCallbackScope final {
-        public:
-            explicit TransportCallbackScope(std::shared_ptr<RuntimeState> state)
-                : m_state(std::move(state)),
-                  m_identity(m_state.get()) {
-                if (!m_identity) {
-                    return;
-                }
-                {
+            explicit CallbackScope(std::shared_ptr<RuntimeState> state, Kind kind = Kind::Local)
+                : m_state(std::move(state)), m_kind(kind) {
+                if (!m_state) return;
+                if (m_kind == Kind::Transport) {
                     std::lock_guard<std::mutex> lock(m_state->mutex);
                     if (m_state->transport_callback_admission_closed ||
-                        m_state->phase != RuntimePhase::Running) {
-                        return;
-                    }
+                        m_state->phase != RuntimePhase::Running) return;
                     ++m_state->active_transport_callbacks;
-                    m_admitted = true;
                 }
-                s_callback_stack.push_back(m_identity);
+                m_previous = s_current;
+                s_current = this;
+                m_admitted = true;
             }
 
-            ~TransportCallbackScope() {
-                if (!m_admitted) {
-                    return;
-                }
-                if (!s_callback_stack.empty() &&
-                    s_callback_stack.back() == m_identity) {
-                    s_callback_stack.pop_back();
-                } else {
-                    const auto it = std::find(
-                        s_callback_stack.rbegin(),
-                        s_callback_stack.rend(),
-                        m_identity);
-                    if (it != s_callback_stack.rend()) {
-                        s_callback_stack.erase(std::next(it).base());
-                    }
-                }
+            CallbackScope(const CallbackScope&) = delete;
+            CallbackScope& operator=(const CallbackScope&) = delete;
+
+            ~CallbackScope() {
+                if (!m_admitted) return;
+                s_current = m_previous;
+                if (m_kind != Kind::Transport) return;
 
                 bool should_drain = false;
                 {
                     std::lock_guard<std::mutex> lock(m_state->mutex);
-                    if (m_state->active_transport_callbacks > 0) {
-                        --m_state->active_transport_callbacks;
-                    }
-                    should_drain =
-                        m_state->active_transport_callbacks == 0 &&
+                    --m_state->active_transport_callbacks;
+                    should_drain = m_state->active_transport_callbacks == 0 &&
                         m_state->pending_callback_shutdown;
                 }
                 if (should_drain) {
@@ -140,13 +112,22 @@ namespace optionx::bridges::protocol_v1 {
                 }
             }
 
-            bool admitted() const noexcept {
-                return m_admitted;
+            bool admitted() const noexcept { return m_admitted; }
+
+            static bool contains(const RuntimeState* state) noexcept {
+                for (auto* frame = s_current; frame; frame = frame->m_previous) {
+                    if (frame->m_state.get() == state) return true;
+                }
+                return false;
             }
 
         private:
+            // As in the HTTP bridge, the frame is lexical. No owning TLS
+            // object is destroyed as a MinGW worker exits.
+            inline static thread_local const CallbackScope* s_current = nullptr;
+            const CallbackScope* m_previous = nullptr;
             std::shared_ptr<RuntimeState> m_state;
-            const RuntimeState* m_identity = nullptr;
+            Kind m_kind;
             bool m_admitted = false;
         };
 
@@ -337,16 +318,17 @@ namespace optionx::bridges::protocol_v1 {
             std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server;
             {
                 std::unique_lock<std::mutex> lock(m_state->mutex);
-                if (m_state->phase == RuntimePhase::Stopping) {
-                    if (is_inside_callback()) {
-                        return;
-                    }
+                if (m_state->phase == RuntimePhase::Stopping ||
+                    m_state->phase == RuntimePhase::Stopped) {
+                    if (is_inside_callback()) return;
                     while (m_state->phase == RuntimePhase::Stopping) {
                         m_state->lifecycle_cv.wait(lock);
                     }
-                    return;
-                }
-                if (m_state->phase == RuntimePhase::Stopped) {
+                    // Stopped permits a reentrant restart. It does not imply
+                    // that the previous generation has finished calling the host.
+                    auto delivery = m_state->stopped_delivery;
+                    lock.unlock();
+                    if (delivery) delivery->wait();
                     return;
                 }
 
@@ -371,7 +353,7 @@ namespace optionx::bridges::protocol_v1 {
                 return;
             }
             if (server) {
-                finalize_shutdown(m_state, std::move(server));
+                finalize_shutdown(m_state, std::move(server), std::make_shared<StopDelivery>());
             }
 #           else
             notify_status(BridgeStatus::SERVER_STOPPED);
@@ -395,10 +377,7 @@ namespace optionx::bridges::protocol_v1 {
         }
 
         bool is_inside_callback() const noexcept {
-            return std::find(
-                s_callback_stack.begin(),
-                s_callback_stack.end(),
-                m_state.get()) != s_callback_stack.end();
+            return CallbackScope::contains(m_state.get());
         }
 
         static std::string source_uri(const BridgeProtocolNamedPipeConfig& config) {
@@ -1444,7 +1423,7 @@ namespace optionx::bridges::protocol_v1 {
                 const std::shared_ptr<SimpleNamedPipe::NamedPipeServer>& server) {
             auto* const server_identity = server.get();
             server->on_connected = [state = m_state](int client_id) {
-                TransportCallbackScope scope(state);
+                CallbackScope scope(state, CallbackScope::Kind::Transport);
                 if (!scope.admitted()) {
                     std::shared_ptr<SimpleNamedPipe::NamedPipeServer> current_server;
                     {
@@ -1526,9 +1505,7 @@ namespace optionx::bridges::protocol_v1 {
                     {},
                     ec.message());
                 if (server_to_finalize) {
-                    std::thread([state, server = std::move(server_to_finalize)]() mutable {
-                        finalize_shutdown(state, std::move(server));
-                    }).detach();
+                    finalize_async(state, std::move(server_to_finalize));
                 }
             };
 
@@ -1548,9 +1525,7 @@ namespace optionx::bridges::protocol_v1 {
                     state->pending_callback_shutdown = false;
                 }
                 if (server_to_finalize) {
-                    std::thread([state, server = std::move(server_to_finalize)]() mutable {
-                        finalize_shutdown(state, std::move(server));
-                    }).detach();
+                    finalize_async(state, std::move(server_to_finalize));
                 }
             };
         }
@@ -1560,7 +1535,7 @@ namespace optionx::bridges::protocol_v1 {
         }
 
         void handle_message(int client_id, const std::string& message) {
-            TransportCallbackScope scope(m_state);
+            CallbackScope scope(m_state, CallbackScope::Kind::Transport);
             std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server;
             {
                 std::lock_guard<std::mutex> lock(m_state->mutex);
@@ -1672,20 +1647,32 @@ namespace optionx::bridges::protocol_v1 {
                 state->pending_callback_shutdown = false;
                 server = collect_server_locked(state);
             }
-            std::thread([state, server = std::move(server)]() mutable {
-                finalize_shutdown(state, std::move(server));
-            }).detach();
+            finalize_async(state, std::move(server));
+        }
+
+        static void finalize_async(
+                const std::shared_ptr<RuntimeState>& state,
+                std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server) {
+            auto delivery = std::make_shared<StopDelivery>();
+            // Publish the worker before it can expose its completion to waiters.
+            std::lock_guard<std::mutex> lock(state->mutex);
+            delivery->worker = std::thread([state, delivery, server = std::move(server)]() mutable {
+                finalize_shutdown(state, std::move(server), delivery);
+            });
         }
 
         static void finalize_shutdown(
-                const std::shared_ptr<RuntimeState>& state,
-                std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server) {
+                std::shared_ptr<RuntimeState> state,
+                std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server,
+                const std::shared_ptr<StopDelivery>& delivery) {
             if (server) {
                 server->stop();
             }
+            std::shared_ptr<StopDelivery> previous;
             bool should_notify = false;
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
+                previous = std::exchange(state->stopped_delivery, delivery);
                 should_notify = !state->stop_notified;
                 state->stop_notified = true;
                 state->phase = RuntimePhase::Stopped;
@@ -1696,6 +1683,10 @@ namespace optionx::bridges::protocol_v1 {
             if (should_notify) {
                 notify_status_from_state(state, BridgeStatus::SERVER_STOPPED, {});
             }
+            // A stopped listener may already have restarted the bridge. Chain
+            // completion only after delivery so nested callbacks can unwind.
+            if (previous) previous->wait();
+            delivery->synchronous_done.set_value();
         }
 #       else
         void broadcast_notification(nlohmann::json notification) {

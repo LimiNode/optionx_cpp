@@ -880,6 +880,72 @@ TEST(BridgeProtocolNamedPipeBridge, HandlesFramesLargerThanTransportBuffer) {
 #endif
 }
 
+TEST(BridgeProtocolNamedPipeBridge, ExternalShutdownWaitsForFinalStatusCallback) {
+#if defined(_WIN32)
+    namespace proto = optionx::bridges::protocol_v1;
+    std::promise<void> entered, release, owner, other;
+    auto gate = release.get_future();
+    proto::BridgeProtocolNamedPipeBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolNamedPipeConfig>(
+        test_pipe_config())));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            bridge.shutdown();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            bridge.shutdown(); // The finalizer cannot wait for itself.
+            entered.set_value();
+            gate.wait_for(std::chrono::seconds(5));
+        }
+    };
+    bridge.run();
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto stopped = std::async(std::launch::async, [&] {
+        owner.set_value();
+        bridge.shutdown();
+    });
+    auto concurrent = std::async(std::launch::async, [&] {
+        other.set_value();
+        bridge.shutdown();
+    });
+    EXPECT_EQ(owner.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(other.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(stopped.wait_for(std::chrono::milliseconds(80)), std::future_status::timeout);
+    EXPECT_EQ(concurrent.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    release.set_value();
+    stopped.get();
+    concurrent.get();
+#else
+    GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
+#endif
+}
+
+TEST(BridgeProtocolNamedPipeBridge, StoppedListenerCanRestartAndStopTheNextGeneration) {
+#if defined(_WIN32)
+    namespace proto = optionx::bridges::protocol_v1;
+    std::promise<void> finished;
+    std::atomic<int> starts{0}, stops{0};
+    proto::BridgeProtocolNamedPipeBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolNamedPipeConfig>(
+        test_pipe_config())));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            ++starts;
+            bridge.shutdown();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            if (++stops == 1) bridge.run();
+            else finished.set_value();
+        }
+    };
+    bridge.run();
+    ASSERT_EQ(finished.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    bridge.shutdown();
+    EXPECT_EQ(starts.load(), 2);
+    EXPECT_EQ(stops.load(), 2);
+#else
+    GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
+#endif
+}
+
 TEST(BridgeProtocolNamedPipeBridge, AsyncStartupFailureReturnsToStoppedAndAllowsRestart) {
     namespace proto = optionx::bridges::protocol_v1;
 
