@@ -4,7 +4,8 @@ Status: design history. The [SIM-4B guide](simulator-platform.md) specifies
 the implemented manual subset and its limits. `SimulatorPlatform` is an
 independent paper-trading platform for binary/fixed-outcome contracts. It may
 consume real or replayed quotes, but it never delegates trades to another
-platform. Integration with Trading System is a later, separate test target.
+platform. The [history harness](simulator-history.md) exercises the separate
+Trading System risk owner without adding it to the simulator.
 
 SIM-2's implemented autonomous core and compiling usage are documented in
 [simulator-core.md](simulator-core.md). That bounded offline API is not the

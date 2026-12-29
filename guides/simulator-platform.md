@@ -128,4 +128,5 @@ or an unsuccessful history result.
 - Destruction alone suppresses simulator callbacks. This platform is one-shot:
   create a new instance and a new run ID after shutdown. Export history and
   preserve unresolved risk explicitly. There is no automatic replay or recovery
-  of the simulator ledger.
+  of the simulator ledger. The [offline integration test](simulator-history.md)
+  demonstrates explicit history export and risk readback.
