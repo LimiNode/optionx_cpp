@@ -82,6 +82,16 @@ namespace optionx {
             }
         }
 
+        /// \brief Isolate each listener when an owner supplies an exception handler.
+        /// The two-argument broker contract still propagates the first exception.
+        template<class RequestType, class ResultType, class OnError>
+        void dispatch_callbacks_guarded(RequestType& request, ResultType& result, OnError&& on_error) {
+            for (auto& callback : m_callbacks) {
+                try { callback(request->clone_unique(), result->clone_unique()); }
+                catch (...) { on_error(); }
+            }
+        }
+
         /// \brief Creates a unique pointer to a trade result object.
         ///
         /// This method initializes a new `TradeResult` instance with relevant fields copied from the request.

@@ -3,8 +3,8 @@
 Comparison with [main at 84b8b2de](https://github.com/LimiNode/optionx_cpp/tree/84b8b2de31de540b6dc7b6d926505882c743ab13).
 These are separate draft changes, not a release. No changes were made to
 user databases, broker retry/authentication behavior, MegaConnector or
-the #210 projection. No live or demo orders. SIM-4B and further functional
-batches remain out of scope.
+the #210 projection. No live or demo orders. The later
+[SIM-4B facade](simulator-platform.md) was not part of this measurement.
 
 ## Review order and original measurements
 
@@ -51,7 +51,7 @@ with no recorded stake lock.
 | --- | --- | --- |
 | Endpoint configuration mixed with authentication | `IEndpointConfig` -> `IPlatformConfig` -> `IAuthData` for authenticating endpoints | Pass ownership to `configure`. Acceptance is not login. Keep `configure_auth` for existing broker callers. `platforms::intrade_bar::Config` aliases `AuthData`. |
 | Mutable fallback callbacks shared between instances | `BaseTradingApi` instance slots | Install callbacks on the owner and retain captures until delivery. No new concurrency contract. |
-| Simulator implementation types under `platforms` | `platforms::simulator`, former names alias the same types | DTOs in `data/simulator.hpp`, core via `simulator.hpp`. `platforms/SimulatorPlatform.hpp` is a **configuration** entry, not a running facade. |
+| Simulator implementation types under `platforms` | `platforms::simulator`, former names alias the same types | DTOs in `data/simulator.hpp`, core/config via `simulator.hpp`. SIM-4B adds the [manual facade](simulator-platform.md) in `platforms/SimulatorPlatform.hpp`. |
 | Separate simulator price sides | `MarketPriceType` including distinct `REFERENCE` | Old spelling is an alias. Stable SIM codes BID/ASK/MID/REFERENCE = 0/1/2/3 are not ordinal casts. LAST and UNKNOWN are not simulated source sides. |
 | Configured `payout_ppm` | Optional `double payout` ratio on rules/defaults | Unset inherits; zero is explicit. Reject negative, nonfinite and scaled values at or above 2^63. Scale to ppm once, round half up in binary64. Integers remain authoritative in the ledger and result evidence. |
 | Positional simulator setup | `simulator::Config`, named account, identity, execution, policy and sources | Time fields keep explicit integer units. Use `initial_balance_minor` and account precision. No public chrono or builder. |

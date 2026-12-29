@@ -57,7 +57,7 @@ jobs:
           simulator_core_consumer_test simulator_core_example simulator_policy_benchmark
           simulator_market_data_test simulator_market_data_consumer_test simulator_execution_benchmark
           simulator_api_contract_test simulator_api_consumer_test simulator_api_contract_example
-          simulator_data_consumer_test -j
+          simulator_data_consumer_test simulator_platform_test simulator_platform_example -j2
 
       - name: Run offline simulator core, C++17 consumer and examples
         run: |
@@ -72,6 +72,8 @@ jobs:
           ./build-linux/simulator_api_consumer_test
           ./build-linux/simulator_data_consumer_test
           ./build-linux/simulator_api_contract_example
+          ./build-linux/simulator_platform_test --gtest_brief=1
+          ./build-linux/simulator_platform_example
 
       - name: Build and run trade history regressions
         run: |

@@ -134,6 +134,13 @@ namespace optionx::utils {
 
         /// \brief Processes and executes ready tasks.
         void process() {
+            process_with_checkpoint([] {});
+        }
+
+        /// \brief Freeze this pass's commands, then run an owner checkpoint without the queue lock.
+        /// Tasks posted by the checkpoint or a task wait for the next process() pass.
+        template<class Checkpoint>
+        void process_with_checkpoint(Checkpoint&& checkpoint) {
             std::list<TaskPtr> local_pending_tasks;
 
             std::unique_lock<std::mutex> lock(m_mutex);
@@ -146,6 +153,7 @@ namespace optionx::utils {
                 m_tasks.insert(m_tasks.end(), local_pending_tasks.begin(), local_pending_tasks.end());
             }
 
+            checkpoint();
             auto now = Task::get_current_time();
 
             for (auto& task : m_tasks) {
@@ -188,6 +196,13 @@ namespace optionx::utils {
             }
         }
 
+        /// \brief Close admission and flag remaining tasks without recursively processing the queue.
+        /// A manual owner may request this inside a callback; it must still call shutdown() to drain.
+        void request_shutdown() noexcept {
+            m_shutdown = true;
+            m_cv.notify_all();
+        }
+
         /// \brief Cancels and drains currently queued tasks.
         /// \details During the drain, new tasks are rejected and existing tasks
         ///          receive the shutdown flag. After the drain completes, the
@@ -196,10 +211,9 @@ namespace optionx::utils {
         ///          drain step.
         void shutdown() {
             LOGIT_TRACE0();
-            m_shutdown = true;
+            request_shutdown();
             if (m_worker_thread.joinable()) {
                 LOGIT_TRACE0();
-                m_cv.notify_all();
                 m_worker_thread.join();
                 LOGIT_TRACE0();
             } else {

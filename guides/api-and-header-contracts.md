@@ -23,6 +23,7 @@
 #include <optionx_cpp/simulator_policy.hpp>
 #include <optionx_cpp/platforms/SimulatorPlatform.hpp>
 #include <optionx_cpp/simulator.hpp>
+#include <optionx_cpp/simulator_api.hpp>
 #include <optionx_cpp/simulator_market_data.hpp>
 #include <optionx_cpp/platforms/IntradeBarPlatform.hpp>
 #include <optionx_cpp/bridges/bot_binary.hpp>
@@ -59,8 +60,9 @@
   strings use stable SIM-3 codes 0/1/2/3, **not** enum ordinals. The old
   `SimulatorPriceSide` spelling aliases the common enum; do not cast legacy
   integer codes directly.
-- `platforms/SimulatorPlatform.hpp` is a supported **configuration** entry
-  point, included by `platforms.hpp`; no runtime class is shipped here.
+- `platforms/SimulatorPlatform.hpp` is the [manual DEMO facade](simulator-platform.md)
+  entry point, also included by `platforms.hpp`. For lightweight config and
+  pure execution without the platform dependencies use `simulator.hpp`.
   Implementation classes including the compiled policy, fixture, core,
   quote book, binding and SIM-4A mapper live in `platforms::simulator`.
   The former names in `platforms` refer to the same types. The compiled
@@ -72,7 +74,7 @@
   is not a standalone include target.
 - `simulator.hpp` is the lightweight public entry for the bounded offline SIM-2
   account/execution core and its immutable fixture. It includes policy and
-  enums, not live platforms, Router, storage or the future SIM-4 facade.
+  enums, not live platforms, Router, storage or the SIM-4B facade.
 - `simulator_market_data.hpp` owns the complete SIM-3 include closure: existing
   market-data aggregate, simulator core and scoped binding/quote-book leaves.
   Use this supported aggregate, not the internal SimulatorPlatform leaves.

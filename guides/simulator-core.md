@@ -20,7 +20,7 @@ Compiling example: [simulator_core_example.cpp](../examples/simulator_core_examp
 ```cpp
 #include <optionx_cpp/simulator.hpp>
 using namespace optionx;
-using namespace optionx::platforms;
+using namespace optionx::platforms::simulator;
 
 SimulatorPolicy policy;
 policy.defaults.payout = 0.75;
@@ -36,6 +36,8 @@ if (!validated) throw std::invalid_argument("invalid policy");
 
 SimulatorAccountConfig account;
 account.account_id = "paper-example";
+account.currency = CurrencyType::USD;
+account.money_decimals = 2;
 account.initial_balance_minor = 100000;
 SimulatorExecutionConfig execution;
 execution.open_delay_ms = 150;
@@ -179,8 +181,8 @@ This may conservatively reject an otherwise eligible near-INT64_MAX account.
 
 `SimulatorTrade::net_profit_minor` is optional and authoritative. It stays empty
 for failed, canceled and unresolved work, including shutdown of an open trade.
-No `TradeResult` facade is introduced here. A future SIM-4 adapter may convert
-this integer to `TradeResult::profit` at its boundary only, as **net profit**,
+The [SIM-4B adapter](simulator-platform.md) converts this integer
+to `TradeResult::profit` at its boundary only, as **net profit**,
 never stake-plus-return and never as an input back into the ledger.
 
 Virtual IDs are `sim/<account_id>/<command_id>`, allocated once on reservation;
