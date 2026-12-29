@@ -91,13 +91,22 @@ namespace optionx::storage {
     inline TradeRecordDBWriteResult TradeRecordDB::upsert(TradeRecord record) {
         std::lock_guard<std::mutex> lock(m_db_mutex);
         try {
-            return upsert_no_lock(std::move(record));
+            return upsert_no_lock(std::move(record), WriteMode::UPSERT);
         } catch (const mdbxc::MdbxException& ex) {
             LOGIT_PRINT_ERROR("TradeRecordDB upsert database error: ", ex);
             return detail::write_error(TradeRecordDBStatus::DB_ERROR, std::move(record), ex.what());
         } catch (const std::exception& ex) {
             LOGIT_PRINT_ERROR("TradeRecordDB upsert error: ", ex);
             return detail::write_error(TradeRecordDBStatus::DB_ERROR, std::move(record), ex.what());
+        }
+    }
+
+    inline TradeRecordDBWriteResult TradeRecordDB::reconcile_history(TradeRecord row) {
+        std::lock_guard<std::mutex> lock(m_db_mutex);
+        try {
+            return upsert_no_lock(std::move(row), WriteMode::HISTORY);
+        } catch (const std::exception& ex) {
+            return detail::write_error(TradeRecordDBStatus::DB_ERROR, std::move(row), ex.what());
         }
     }
 
@@ -134,7 +143,7 @@ namespace optionx::storage {
     inline TradeRecordDBWriteResult TradeRecordDB::write(TradeRecord record) {
         std::lock_guard<std::mutex> lock(m_db_mutex);
         try {
-            return upsert_no_lock(std::move(record), true);
+            return upsert_no_lock(std::move(record), WriteMode::REQUIRE_ID);
         } catch (const mdbxc::MdbxException& ex) {
             LOGIT_PRINT_ERROR("TradeRecordDB write database error: ", ex);
             return detail::write_error(TradeRecordDBStatus::DB_ERROR, std::move(record), ex.what());
@@ -537,7 +546,7 @@ namespace optionx::storage {
     }
 
     inline TradeRecordDBWriteResult TradeRecordDB::upsert_no_lock(
-        TradeRecord record, bool require_id) {
+        TradeRecord record, WriteMode mode) {
         if (!is_open_no_lock()) {
             return detail::write_error(
                 TradeRecordDBStatus::NOT_OPEN, std::move(record), "TradeRecordDB is not open");
@@ -546,19 +555,27 @@ namespace optionx::storage {
             return detail::write_error(
                 TradeRecordDBStatus::READ_ONLY, std::move(record), "TradeRecordDB is read-only");
         }
-        if (require_id && record.trade_id == 0) {
+        if (mode == WriteMode::REQUIRE_ID && record.trade_id == 0) {
             return detail::write_error(
                 TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record), "TradeRecord trade_id is required");
         }
         auto txn = m_connection->transaction(mdbxc::TransactionMode::WRITABLE);
-        auto result = upsert_in_transaction(std::move(record), txn.handle());
+        auto result = upsert_in_transaction(std::move(record), txn.handle(), mode);
         if (result.ok()) txn.commit();
         return result;
     }
 
     inline TradeRecordDBWriteResult TradeRecordDB::upsert_in_transaction(
-        TradeRecord record, MDBX_txn* txn) {
+        TradeRecord record, MDBX_txn* txn, WriteMode mode) {
 
+        const bool history = mode == WriteMode::HISTORY;
+        if (history && (record.account_id == 0 || record.platform_type == PlatformType::UNKNOWN ||
+                        record.account_type == AccountType::UNKNOWN ||
+                        (!record.trade_id && record.unique_id <= 0 && !record.has_broker_identity()))) {
+            return detail::write_error(
+                TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
+                "History requires a scoped execution or request key; use find_records for candidates");
+        }
         TradeId selected_trade_id = record.trade_id;
 
         if (record.unique_id > 0) {
@@ -568,7 +585,7 @@ namespace optionx::storage {
                 if (existing_record && existing_record->unique_id == record.unique_id) {
                     const auto& original = *existing_record;
                     if ((selected_trade_id && selected_trade_id != original.trade_id) ||
-                        (!selected_trade_id && detail::conflicting_correlation(record, original))) {
+                        (!history && !selected_trade_id && detail::conflicting_correlation(record, original))) {
                         return detail::write_error(
                             TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
                             "Correlation ID conflicts with an existing trade");
@@ -580,8 +597,8 @@ namespace optionx::storage {
             }
         }
 
-        if (selected_trade_id == 0 && record.has_broker_identity() &&
-            !resolve_broker_identity_no_lock(record, selected_trade_id, txn)) {
+        if ((!selected_trade_id || history) && record.has_broker_identity() &&
+            !resolve_broker_identity_no_lock(record, selected_trade_id, txn, mode)) {
             return detail::write_error(
                 TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
                 "Broker identity is ambiguous, incomplete or conflicts with trade evidence; supply trade_id");
@@ -597,6 +614,23 @@ namespace optionx::storage {
             }
         }
         const auto existing_composite_opt = m_trade_id_index->find(selected_trade_id, txn);
+        std::optional<TradeRecord> old_record;
+        if (existing_composite_opt) {
+            old_record = m_records->find(*existing_composite_opt, txn);
+            if (!old_record || old_record->trade_id != selected_trade_id) {
+                return detail::write_error(
+                    TradeRecordDBStatus::DB_ERROR, std::move(record),
+                    "TradeRecord trade_id index mismatch");
+            }
+            if (history && !detail::merge_history_row(record, *old_record)) {
+                return detail::write_error(
+                    TradeRecordDBStatus::INVALID_ARGUMENT, std::move(record),
+                    "History conflicts with existing trade evidence or settlement");
+            }
+            if (history && record.to_bytes() == old_record->to_bytes()) {
+                return detail::write_success(std::move(record));
+            }
+        }
         const auto ts_ms = detail::selected_timestamp_ms(record);
         const auto unix_minutes = detail::timestamp_ms_to_unix_minutes(ts_ms);
         const auto new_composite_key = detail::make_composite_key(
@@ -612,12 +646,6 @@ namespace optionx::storage {
             }
         }
         if (existing_composite_opt) {
-            const auto old_record = m_records->find(*existing_composite_opt, txn);
-            if (!old_record || old_record->trade_id != selected_trade_id) {
-                return detail::write_error(
-                    TradeRecordDBStatus::DB_ERROR, std::move(record),
-                    "TradeRecord trade_id index mismatch");
-            }
             if (old_record->unique_id > 0 &&
                 old_record->unique_id != record.unique_id &&
                 m_uid_index->find(old_record->unique_id, txn) == *existing_composite_opt) {
@@ -860,19 +888,24 @@ namespace optionx::storage {
     inline bool TradeRecordDB::resolve_broker_identity_no_lock(
         const TradeRecord& record,
         TradeId& trade_id,
-        MDBX_txn* txn) const {
-        // A wildcard comparison identifies candidates, not an account. Do not
-        // bind the first candidate or materialize all snapshots in memory.
+        MDBX_txn* txn, WriteMode mode) const {
+        const bool simulator = record.platform_type == PlatformType::SIMULATOR;
+        const bool local_owner = trade_id != 0;
+        // A command number can corroborate an already bound trade, not select one.
+        if (simulator && record.option_hash.empty()) return local_owner;
+        // Inspect every overlapping key, including crossed pairs. Neither the
+        // symbol nor a contradictory second key proves a separate execution.
         return m_records->for_each_range(0, std::numeric_limits<std::uint64_t>::max(),
             [&](std::uint64_t, const TradeRecord& candidate) {
-                if (!record.same_broker_identity(candidate)) return true;
-                if (trade_id != 0 || !candidate.trade_id ||
+                if (!detail::overlaps_broker_key(record, candidate)) return true;
+                if (simulator && candidate.option_hash.empty()) return local_owner;
+                if ((trade_id != 0 && trade_id != candidate.trade_id) || !candidate.trade_id ||
                     record.account_id == 0 || record.account_id != candidate.account_id ||
                     record.platform_type == PlatformType::UNKNOWN ||
                     record.platform_type != candidate.platform_type ||
                     record.account_type == AccountType::UNKNOWN ||
                     record.account_type != candidate.account_type ||
-                    detail::conflicting_correlation(record, candidate)) {
+                    (mode != WriteMode::HISTORY && detail::conflicting_correlation(record, candidate))) {
                     return false;
                 }
                 trade_id = candidate.trade_id;

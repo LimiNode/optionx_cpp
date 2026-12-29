@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -137,6 +138,13 @@ namespace optionx::storage {
         /// Use an explicit trade_id for intentional replacement after verifying ownership.
         /// Each accepted snapshot replaces the previous record in full.
         TradeRecordDBWriteResult upsert(TradeRecord record);
+
+        /// \brief Reconciles one normalized broker history row in a single transaction.
+        /// \details The host supplies platform, account and realm. A physical ID,
+        /// positive request UID or authoritative broker key is required. Sparse
+        /// history enriches an existing trade, never replaces its local context.
+        /// Use find_records() for unkeyed candidates; never infer identity from a signal.
+        TradeRecordDBWriteResult reconcile_history(TradeRecord row);
 
         /// \brief Applies snapshots in input order in one write transaction.
         /// \return All normalized snapshots on commit, or an error and no rows.
@@ -383,8 +391,10 @@ namespace optionx::storage {
         TradeId reserve_trade_id_no_lock(MDBX_txn* txn);
         void bump_next_trade_id_no_lock(TradeId used_trade_id, MDBX_txn* txn);
 
-        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record, bool require_id = false);
-        TradeRecordDBWriteResult upsert_in_transaction(TradeRecord record, MDBX_txn* txn);
+        enum class WriteMode { UPSERT, REQUIRE_ID, HISTORY };
+        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record, WriteMode mode);
+        TradeRecordDBWriteResult upsert_in_transaction(
+            TradeRecord record, MDBX_txn* txn, WriteMode mode = WriteMode::UPSERT);
         TradeRecordDBReadResult find_by_trade_id_no_lock(TradeId trade_id) const;
         TradeRecordDBReadResult find_by_uid_no_lock(std::int64_t unique_id) const;
         TradeRecordDBListResult find_records_no_lock(const TradeRecordQuery& query) const;
@@ -396,7 +406,7 @@ namespace optionx::storage {
         bool resolve_broker_identity_no_lock(
             const TradeRecord& record,
             TradeId& trade_id,
-            MDBX_txn* txn) const;
+            MDBX_txn* txn, WriteMode mode) const;
 
         bool worker_running() const;
         TradeRecordDBStatus enqueue_command(std::function<void()> command);
