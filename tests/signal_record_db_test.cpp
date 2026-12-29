@@ -39,7 +39,7 @@ mdbxc::Config make_config(const std::string& name) {
 SignalRecord make_record(
         std::int64_t uid,
         std::int64_t create_date,
-        std::uint32_t first_trade_id = 1001) {
+        optionx::TradeId first_trade_id = 1001) {
     SignalRecord record;
     record.unique_id = uid;
     record.unique_hash = "signal-" + std::to_string(uid);
@@ -167,16 +167,40 @@ TEST(SignalRecordSerializationTest, RejectsCorruptedTradeIdVectorLengthBeforeRes
     record.signal_id = 77;
 
     auto bytes = record.to_bytes();
-    ASSERT_GT(bytes.size(), sizeof(std::uint32_t) * (record.trade_ids.size() + 1));
+    const auto vector_bytes = sizeof(std::uint32_t) + sizeof(optionx::TradeId) * record.trade_ids.size();
+    ASSERT_GT(bytes.size(), vector_bytes);
 
     const auto vector_length_offset =
-        bytes.size() - sizeof(std::uint32_t) * (record.trade_ids.size() + 1);
+        bytes.size() - vector_bytes;
     const auto bad_length = (std::numeric_limits<std::uint32_t>::max)();
     std::memcpy(bytes.data() + vector_length_offset, &bad_length, sizeof(bad_length));
 
     EXPECT_THROW(
         static_cast<void>(SignalRecord::from_bytes(bytes.data(), bytes.size())),
         std::runtime_error);
+}
+
+TEST(SignalRecordDBTest, OneSignalOwnsSeveralFullTradeIdsIncludingEqualSuffixes) {
+    const auto config = make_config("signal_full_trade_ids");
+    auto signal = make_record(71, 1712345600100);
+    signal.signal_id = 51;
+    constexpr optionx::TradeId high = optionx::TradeId{1} << 32;
+    signal.trade_ids = {42, high, high + 42, (std::numeric_limits<optionx::TradeId>::max)()};
+    {
+        SignalRecordDB db(config);
+        ASSERT_TRUE(db.write(signal).ok());
+    }
+    SignalRecordDB db(config);
+    for (const auto id : signal.trade_ids) {
+        const auto read = db.find_by_trade_id(id);
+        ASSERT_TRUE(read.ok()) << read.message;
+        EXPECT_EQ(read.record.signal_id, signal.signal_id);
+        EXPECT_EQ(read.record.trade_ids, signal.trade_ids);
+    }
+    signal.signal_id = 52;
+    signal.trade_ids = {high + 42};
+    EXPECT_EQ(db.write(signal).status, SignalRecordDBStatus::CONFLICT);
+    EXPECT_EQ(db.count(), 1u);
 }
 
 TEST(SignalRecordDBTest, ReservesPersistentSignalIdAndAssignsCarriers) {

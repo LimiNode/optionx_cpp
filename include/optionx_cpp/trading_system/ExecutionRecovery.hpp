@@ -122,11 +122,11 @@ inline void to_json(nlohmann::json& json, const ExecutionOperationRecord& value)
 }
 
 inline void from_json(const nlohmann::json& json, ExecutionOperationRecord& value) {
+    value.trade_id = trade_id_detail::read(json.at("trade_id"));
     value.operation_id = json.value("operation_id", std::string{});
     value.client_operation_id = json.value("client_operation_id", std::string{});
     value.intent_id = json.value("intent_id", IntentId{0});
     value.group_id = json.value("group_id", ExecutionGroupId{0});
-    value.trade_id = json.value("trade_id", std::uint64_t{0});
     value.account_id = json.value("account_id", std::uint64_t{0});
     value.risk_scope_id = json.value("risk_scope_id", std::uint64_t{0});
     value.state = execution_operation_state_from_string(

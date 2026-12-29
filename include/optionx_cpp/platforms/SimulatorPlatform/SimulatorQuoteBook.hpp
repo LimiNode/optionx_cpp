@@ -1,37 +1,20 @@
 #pragma once
 #ifndef OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_QUOTE_BOOK_HPP_INCLUDED
 #define OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_QUOTE_BOOK_HPP_INCLUDED
+
 /// \file SimulatorQuoteBook.hpp
-/// \brief Bounded owner-thread quote evidence; source and receive time are distinct.
+/// \brief Bounded owner-thread quote evidence.
+
 #include <atomic>
 #include <map>
 #include <thread>
 
-namespace optionx::platforms {
+namespace optionx::platforms::simulator {
 
 enum class SimulatorQuoteAvailability { VALID, MISSING, NOT_READY, STALE, BLOCKED };
 struct SimulatorQuoteDecision {
     SimulatorQuoteAvailability availability = SimulatorQuoteAvailability::MISSING;
     std::optional<SimulatorTick> quote;
-};
-
-enum class SimulatorSourcePolicy { PRIMARY_ONLY, FALLBACK_ON_SOURCE_FAILURE };
-/// \brief Immutable host-declared source; only identity side/scale compatibility is supported.
-struct SimulatorSourcePlanEntry {
-    std::uint64_t provider_key = 0;
-    std::string provider_symbol;
-    SimulatorPriceSide side = SimulatorPriceSide::REFERENCE;
-    std::uint32_t price_decimals = 5;
-    std::uint32_t priority = 0;
-    std::string compatibility_profile = "identity-v1";
-
-    std::string source_key() const {
-        std::string result;
-        for (const auto& field : {std::to_string(provider_key), provider_symbol,
-             std::to_string(static_cast<int>(side)), std::to_string(price_decimals), compatibility_profile})
-            result += std::to_string(field.size()) + ":" + field;
-        return result;
-    }
 };
 
 /// \class SimulatorQuoteBook
@@ -58,7 +41,7 @@ public:
         for (std::size_t i = 0; i < entries.size(); ++i) {
             const auto& e = entries[i];
             if (!e.provider_key || e.provider_symbol.empty() || e.provider_symbol.size() > 64 ||
-                e.side < SimulatorPriceSide::BID || e.side > SimulatorPriceSide::REFERENCE ||
+                simulator_price_code(e.side) < 0 ||
                 e.price_decimals > 8 || e.compatibility_profile != "identity-v1" ||
                 e.side != entries.front().side || e.price_decimals != entries.front().price_decimals ||
                 (i && entries[i - 1].priority == e.priority)) return false;
@@ -370,5 +353,15 @@ private:
     std::map<std::string, std::size_t> m_current;
     std::map<std::string, Plan> m_plans;
 };
+
+} // namespace optionx::platforms::simulator
+
+namespace optionx::platforms {
+
+    using simulator::SimulatorQuoteAvailability;
+    using simulator::SimulatorQuoteDecision;
+    using simulator::SimulatorQuoteBook;
+
 } // namespace optionx::platforms
+
 #endif // OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_QUOTE_BOOK_HPP_INCLUDED

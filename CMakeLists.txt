@@ -100,7 +100,7 @@ function(optionx_get_network_link_libraries out_var)
     elseif(NOT WIN32)
         find_package(CURL REQUIRED)
         list(APPEND network_libs CURL::libcurl)
-    elseif(MSVC AND OPTIONX_DEPS_OUTPUT_DIR AND
+    elseif(OPTIONX_DEPS_OUTPUT_DIR AND
            EXISTS "${OPTIONX_DEPS_OUTPUT_DIR}/lib/libcurl.dll.a")
         list(APPEND network_libs "${OPTIONX_DEPS_OUTPUT_DIR}/lib/libcurl.dll.a")
     elseif(NOT MSVC)
@@ -158,13 +158,17 @@ add_library(optionx_cpp::optionx_cpp ALIAS optionx_cpp)
 target_include_directories(optionx_cpp INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/uni-algo/include>
     $<INSTALL_INTERFACE:include>
 )
 
 target_compile_features(optionx_cpp INTERFACE cxx_std_17)
 target_compile_definitions(optionx_cpp INTERFACE ${OPTIONX_COMPILE_DEFINITIONS})
+if(MSVC)
+    # Header dependencies select their C++17 API via __cplusplus. Directory
+    # options above do not reach consumers declared by the parent project.
+    target_compile_options(optionx_cpp INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>")
+endif()
 
 if(OPTIONX_BUILD_DEPS)
     set(OPTIONX_DEPS_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
@@ -180,6 +184,13 @@ if(OPTIONX_DEPS_OUTPUT_DIR)
     target_link_directories(optionx_cpp INTERFACE
         $<BUILD_INTERFACE:${OPTIONX_DEPS_OUTPUT_DIR}/lib>
         $<BUILD_INTERFACE:${OPTIONX_DEPS_OUTPUT_DIR}/bin>
+    )
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server/server_http.hpp" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-WebSocket-Server/server_ws.hpp")
+    include(external/cmake/install-simpleweb.cmake)
+    optionx_stage_simpleweb("${CMAKE_CURRENT_BINARY_DIR}/simpleweb")
+    target_include_directories(optionx_cpp INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/simpleweb>
     )
 endif()
 
@@ -204,7 +215,7 @@ optionx_link_existing_dependencies(optionx_cpp
 
 option(OPTIONX_BUILD_SIMULATOR_EXAMPLES "Build offline simulator examples only" OFF)
 if(OPTIONX_BUILD_EXAMPLES OR OPTIONX_BUILD_SIMULATOR_EXAMPLES)
-    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark)
+    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark simulator_api_contract_example)
         add_executable(${simulator_example} examples/${simulator_example}.cpp)
         set_target_properties(${simulator_example} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
@@ -585,7 +596,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(tradingview_extension_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(tradingview_extension_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -671,7 +681,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(bot_binary_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(bot_binary_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -978,7 +987,6 @@ if(OPTIONX_BUILD_EXAMPLES)
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(protocol_v1_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -1031,7 +1039,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(protocol_v1_named_pipe_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
     )
 
@@ -1094,7 +1101,6 @@ if(OPTIONX_BUILD_TESTS)
         ${OPTIONX_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
         ${CMAKE_CURRENT_SOURCE_DIR}/external/time-shield-cpp/include
     )
 
@@ -1134,6 +1140,9 @@ if(OPTIONX_BUILD_TESTS)
         simulator_core_consumer_test
         simulator_market_data_test
         simulator_market_data_consumer_test
+        simulator_api_contract_test
+        simulator_api_consumer_test
+        simulator_data_consumer_test
     )
     if(OPTIONX_LIGHTWEIGHT_BRIDGE_SMOKE_TESTS)
         list(APPEND OPTIONX_LIGHTWEIGHT_TESTS
@@ -1208,7 +1217,7 @@ if(OPTIONX_BUILD_TESTS)
 
         add_executable(${test_name} ${test_src})
         target_compile_features(${test_name} PRIVATE cxx_std_17)
-        if(test_name MATCHES "^simulator_market_data_.*test$")
+        if(test_name MATCHES "^simulator_(market_data|api)_.*test$")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             find_package(Threads REQUIRED)
@@ -1223,7 +1232,9 @@ if(OPTIONX_BUILD_TESTS)
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             target_sources(${test_name} PRIVATE tests/simulator/simulator_core_consumer_companion.cc)
         endif()
-        if(test_name STREQUAL "trading_system_batch3_consumer_test")
+        if(test_name STREQUAL "trading_system_batch3_consumer_test" OR
+           test_name STREQUAL "trade_history_consumer_test" OR
+           test_name STREQUAL "trade_record_stats_test")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
         endif()
@@ -1314,9 +1325,7 @@ if(OPTIONX_BUILD_TESTS)
         target_sources(header_only_odr_test PRIVATE tests/header_only_odr_companion.cc)
     endif()
 
-    if(TARGET intrade_bar_api_response_test)
-        target_include_directories(intrade_bar_api_response_test PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
-        )
+    if(WIN32 AND OPTIONX_BUILD_DEPS AND NOT TARGET CURL::libcurl)
+        target_compile_definitions(network_transport_test PRIVATE OPTIONX_TEST_BUNDLED_CURL)
     endif()
 endif()

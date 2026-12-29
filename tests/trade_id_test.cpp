@@ -2,7 +2,7 @@
 
 #include <limits>
 
-#include <optionx_cpp/utils/trade_id.hpp>
+#include <optionx_cpp/utils.hpp>
 
 namespace {
 
@@ -24,15 +24,16 @@ namespace {
 
 } // namespace
 
-TEST(TradeIdTest, RecoversFromInvalidCounterState) {
+TEST(TradeIdTest, CrossesUint32Boundary) {
     TradeIdCounterGuard guard;
-    optionx::utils::g_trade_id_counter.store(0, std::memory_order_relaxed);
+    constexpr optionx::TradeId last32 = (std::numeric_limits<std::uint32_t>::max)();
+    optionx::utils::g_trade_id_counter.store(last32, std::memory_order_relaxed);
 
-    EXPECT_EQ(optionx::utils::make_trade_id(), 1u);
-    EXPECT_EQ(optionx::utils::make_trade_id(), 2u);
+    EXPECT_EQ(optionx::utils::make_trade_id(), last32);
+    EXPECT_EQ(optionx::utils::make_trade_id(), last32 + 1);
 }
 
-TEST(TradeIdTest, WrapsAfterMaxValueWithoutReturningZero) {
+TEST(TradeIdTest, DoesNotReuseIdsAfterExhaustion) {
     TradeIdCounterGuard guard;
     optionx::utils::g_trade_id_counter.store(
         (std::numeric_limits<optionx::utils::TradeId>::max)(),
@@ -41,8 +42,8 @@ TEST(TradeIdTest, WrapsAfterMaxValueWithoutReturningZero) {
     EXPECT_EQ(
         optionx::utils::make_trade_id(),
         (std::numeric_limits<optionx::utils::TradeId>::max)());
-    EXPECT_EQ(optionx::utils::make_trade_id(), 1u);
-    EXPECT_EQ(optionx::utils::make_trade_id(), 2u);
+    EXPECT_EQ(optionx::utils::make_trade_id(), 0u);
+    EXPECT_EQ(optionx::utils::make_trade_id(), 0u);
 }
 
 int main(int argc, char** argv) {

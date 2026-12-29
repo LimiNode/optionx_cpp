@@ -271,6 +271,9 @@ namespace optionx::platforms::intrade_bar {
         }
     }; // AuthData
 
+    /// \brief Standard platform configuration name; AuthData remains source compatible.
+    using Config = AuthData;
+
 } // namespace optionx::platforms::intrade_bar
 
 #endif // OPTIONX_HEADER_PLATFORMS_INTRADE_BAR_PLATFORM_AUTH_DATA_HPP_INCLUDED

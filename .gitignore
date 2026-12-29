@@ -1,4 +1,8 @@
 /build-libs/
+/.worktrees/
+/.build/
+/.tmp/
+/.cache/
 /build-tests/
 /build-codex/
 /code_blocks/

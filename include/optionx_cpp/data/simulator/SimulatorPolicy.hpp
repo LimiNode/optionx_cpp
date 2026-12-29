@@ -1,11 +1,12 @@
 #pragma once
-#ifndef OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
-#define OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
+#ifndef OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED
+#define OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED
 
 /// \file SimulatorPolicy.hpp
-/// \brief Deterministic, side-effect-free trading-condition rules for the simulator.
+/// \brief Public rule configuration and pure policy validation.
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -16,9 +17,9 @@
 #include <utility>
 #include <vector>
 
-namespace optionx::platforms {
+namespace optionx::platforms::simulator { class SimulatorPolicySnapshot; }
 
-    class SimulatorPolicySnapshot;
+namespace optionx {
 
     /// \brief Half-open UTC seconds-of-day window; a wrapped window crosses midnight.
     struct SimulatorTimeWindow {
@@ -44,7 +45,7 @@ namespace optionx::platforms {
     /// \brief Fields a rule can override independently; money uses native minor units.
     struct SimulatorRuleOverrides {
         std::optional<bool> available;
-        std::optional<std::int64_t> payout_ppm;
+        std::optional<double> payout; ///< Net return ratio: 0.75 means 75% of the stake.
         std::optional<std::int64_t> min_stake_minor;
         std::optional<std::int64_t> max_stake_minor;
         std::optional<std::uint32_t> max_active_global;
@@ -52,7 +53,10 @@ namespace optionx::platforms {
 
         void apply_to(SimulatorRuleOverrides& target) const noexcept {
             if (available) target.available = available;
-            if (payout_ppm) target.payout_ppm = payout_ppm;
+            if (payout) {
+                target.payout = payout;
+                target.m_compiled_payout = m_compiled_payout;
+            }
             if (min_stake_minor) target.min_stake_minor = min_stake_minor;
             if (max_stake_minor) target.max_stake_minor = max_stake_minor;
             if (max_active_global) target.max_active_global = max_active_global;
@@ -61,12 +65,16 @@ namespace optionx::platforms {
 
         bool overlaps_fields(const SimulatorRuleOverrides& other) const noexcept {
             return (available && other.available) ||
-                   (payout_ppm && other.payout_ppm) ||
+                   (payout && other.payout) ||
                    (min_stake_minor && other.min_stake_minor) ||
                    (max_stake_minor && other.max_stake_minor) ||
                    (max_active_global && other.max_active_global) ||
                    (max_active_symbol && other.max_active_symbol);
         }
+
+    private:
+        friend class SimulatorPolicy;
+        std::int64_t m_compiled_payout = 0; // Read only from frozen rules.
     };
 
     /// \brief Optional selector dimensions; unset dimensions match every request.
@@ -127,6 +135,7 @@ namespace optionx::platforms {
     struct SimulatorPolicyResult {
         SimulatorPolicyError error = SimulatorPolicyError::NONE;
         SimulatorRuleOverrides values;
+        std::optional<std::int64_t> payout_ppm; ///< Frozen execution evidence, not a configuration knob.
         std::vector<std::string> applied_rule_ids;
     };
 
@@ -242,7 +251,7 @@ namespace optionx::platforms {
                                     rule->overrides.apply_to(values);
                                 }
                             }
-                            if (!valid_values(values) || !values.payout_ppm ||
+                            if (!valid_values(values) || !values.payout ||
                                 !values.min_stake_minor || !values.max_stake_minor) {
                                 return SimulatorPolicyError::INVALID_CONFIG;
                             }
@@ -264,7 +273,21 @@ namespace optionx::platforms {
         }
 
     private:
-        friend class SimulatorPolicySnapshot;
+        friend class platforms::simulator::SimulatorPolicySnapshot;
+
+        static std::int64_t quantize(double ratio) noexcept {
+            // valid_values guarantees round(ratio * 10^6) is in [0, 2^63).
+            return static_cast<std::int64_t>(std::round(ratio * 1000000.0));
+        }
+
+        void compile_payouts() noexcept {
+            const auto compile = [](SimulatorRuleOverrides& values) {
+                if (values.payout) values.m_compiled_payout = quantize(*values.payout);
+            };
+            compile(defaults);
+            for (auto& symbol : symbols) compile(symbol.second);
+            for (auto& rule : rules) compile(rule.overrides);
+        }
 
         SimulatorPolicyResult resolve_validated(const SimulatorPolicyRequest& request,
                                                 bool ordered) const {
@@ -302,11 +325,15 @@ namespace optionx::platforms {
                 rule->overrides.apply_to(result.values);
                 result.applied_rule_ids.push_back(rule->id);
             }
-            if (!valid_values(result.values) || !result.values.payout_ppm ||
+            if ((!ordered && !valid_values(result.values)) || !result.values.payout ||
                 !result.values.min_stake_minor || !result.values.max_stake_minor) {
                 result.error = SimulatorPolicyError::INVALID_CONFIG;
-            } else if (result.values.available && !*result.values.available) {
-                result.error = SimulatorPolicyError::UNAVAILABLE;
+            } else {
+                result.payout_ppm = ordered ? result.values.m_compiled_payout
+                                            : quantize(*result.values.payout);
+                if (result.values.available && !*result.values.available) {
+                    result.error = SimulatorPolicyError::UNAVAILABLE;
+                }
             }
             return result;
         }
@@ -328,7 +355,8 @@ namespace optionx::platforms {
         }
 
         static bool valid_values(const SimulatorRuleOverrides& values) noexcept {
-            return (!values.payout_ppm || *values.payout_ppm >= 0) &&
+            return (!values.payout || (std::isfinite(*values.payout) && *values.payout >= 0.0 &&
+                    *values.payout * 1000000.0 < 0x1p63)) &&
                    (!values.min_stake_minor || *values.min_stake_minor > 0) &&
                    (!values.max_stake_minor || *values.max_stake_minor > 0) &&
                    (!values.min_stake_minor || !values.max_stake_minor ||
@@ -369,36 +397,20 @@ namespace optionx::platforms {
         }
     };
 
-    /// \class SimulatorPolicySnapshot
-    /// \brief Owning validated policy value with no mutable configuration access.
-    class SimulatorPolicySnapshot {
-    public:
-        /// \brief Copies and validates configuration once; failure never yields a snapshot.
-        static std::optional<SimulatorPolicySnapshot> create(
-                SimulatorPolicy policy, SimulatorPolicyError* error = nullptr) {
-            const auto status = policy.validate();
-            if (error) *error = status;
-            if (status != SimulatorPolicyError::NONE) return std::nullopt;
-            std::sort(policy.rules.begin(), policy.rules.end(),
-                [](const SimulatorRule& a, const SimulatorRule& b) {
-                    return SimulatorPolicy::rule_less(&a, &b);
-                });
-            return SimulatorPolicySnapshot(std::move(policy));
-        }
+} // namespace optionx
 
-        /// \brief Resolves in O(log S + log X + R), without configuration validation.
-        SimulatorPolicyResult resolve(const SimulatorPolicyRequest& request) const {
-            return m_policy.resolve_validated(request, true);
-        }
+namespace optionx::platforms {
 
-        /// \brief Returns the frozen configuration version.
-        std::uint32_t version() const noexcept { return m_policy.version; }
-
-    private:
-        explicit SimulatorPolicySnapshot(SimulatorPolicy policy) : m_policy(std::move(policy)) {}
-        SimulatorPolicy m_policy;
-    };
+    using optionx::SimulatorTimeWindow;
+    using optionx::SimulatorExpiryRange;
+    using optionx::SimulatorRuleOverrides;
+    using optionx::SimulatorRuleSelector;
+    using optionx::SimulatorRule;
+    using optionx::SimulatorPolicyRequest;
+    using optionx::SimulatorPolicyError;
+    using optionx::SimulatorPolicyResult;
+    using optionx::SimulatorPolicy;
 
 } // namespace optionx::platforms
 
-#endif // OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_POLICY_HPP_INCLUDED
+#endif // OPTIONX_HEADER_DATA_SIMULATOR_SIMULATOR_POLICY_HPP_INCLUDED

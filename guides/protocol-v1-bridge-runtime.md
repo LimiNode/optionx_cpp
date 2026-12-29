@@ -26,6 +26,22 @@ The runtime types live in `optionx::bridges::protocol_v1`:
 - `BridgeProtocolNamedPipeConfig` and `BridgeProtocolNamedPipeBridge` for the
   same protocol over a local named pipe.
 
+## Configuration Callbacks
+
+For both transports, register callbacks on the object passed to
+`configure()`. The bridge dispatches one final result outside the lifecycle
+lock. Success means the configuration was installed, not that the transport
+has started. A callback can start the bridge, inspect ports or request stop.
+Validation failure, wrong type and rejection while active do not replace the
+installed configuration. A null pointer has no callback.
+
+The existing synchronous `IBridgeConfig` dispatcher propagates a throwing
+handler to the caller; it does not roll back an installed configuration or
+retry delivery. Catch exceptions inside handlers if subsequent listeners
+must run. A pipe callback cannot wait for its own stop: configuration is
+rejected while stopping there, and a nested start returns. An external pipe
+owner can still wait for stop to finish and configure the next run.
+
 ## HTTP/WebSocket Runtime
 
 Minimal application flow:
@@ -80,6 +96,15 @@ orchestration such as polling account state, wiring diagnostics, or clearing
 application caches before shutdown/reset. The bridge still owns its transport
 state machine. `BridgeHost` itself is not a concurrent state machine; serialize
 calls to its hooks, provider and lifecycle methods in application code.
+
+When an admitted HTTP command callback requests shutdown, the bridge closes
+admission and explicitly queues the buffered reply before the handler returns.
+After the last admitted handler exits, the finalizer gives outstanding shutdown
+replies one shared second to complete before stopping the HTTP transport. Write
+errors also release the wait. This is a best-effort local write barrier, not
+confirmation that a peer received the result. A disconnect or timeout is not
+proof that the command failed. Do not retry a trade on that basis alone.
+Normal owner shutdown and WebSocket delivery do not gain a delivery guarantee.
 
 `examples/protocol_v1_bridge_smoke.cpp` is the executable version of this
 flow. It starts both transports, publishes a demo account snapshot, and in

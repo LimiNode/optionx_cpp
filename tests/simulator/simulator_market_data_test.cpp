@@ -37,21 +37,28 @@ public:
         update.type = md::MarketDataType::TICKS; update.symbol = handle.symbol; update.status = status;
         if (on_market_data_status()) on_market_data_status()(std::move(update));
     }
-    void emit(std::uint64_t source_ms, double price, std::uint32_t digits = 2, std::uint32_t flags = 0) {
+    void emit_tick(const Tick& tick, std::uint32_t digits) {
         auto batch = std::make_unique<md::TickDataBatch>();
         batch->subscription = handle; batch->symbol = handle.symbol; batch->type = md::MarketDataType::TICKS;
         batch->price_digits = digits;
-        Tick tick; tick.time_ms = source_ms; tick.reference = price;
-        tick.bid = price - 1; tick.ask = price + 1; tick.received_ms = 777; tick.flags = flags;
         batch->items.push_back(tick);
         if (on_tick_data()) on_tick_data()(std::move(batch));
+    }
+    void emit(std::uint64_t source_ms, double price, std::uint32_t digits = 2, std::uint32_t flags = 0) {
+        Tick tick; tick.time_ms = source_ms; tick.reference = price;
+        tick.bid = price - 1; tick.ask = price + 1; tick.received_ms = 777; tick.flags = flags;
+        emit_tick(tick, digits);
+    }
+    void emit_pair(std::uint64_t time, double bid, double ask, std::uint32_t digits) {
+        Tick tick; tick.time_ms = time; tick.bid = bid; tick.ask = ask;
+        emit_tick(tick, digits);
     }
 };
 SimulatorPolicySnapshot policy() {
     SimulatorPolicy value;
     value.symbols["EURUSD"] = {}; value.symbols["GBPUSD"] = {};
     value.defaults.available = true;
-    value.defaults.payout_ppm = 750000; value.defaults.min_stake_minor = 1;
+    value.defaults.payout = 0.75; value.defaults.min_stake_minor = 1;
     value.defaults.max_stake_minor = 10000; value.allowed_expiry = {60, 60};
     const auto snapshot = SimulatorPolicySnapshot::create(value);
     if (!snapshot) throw std::invalid_argument("test simulator policy");
@@ -65,9 +72,10 @@ protected:
     std::shared_ptr<SimulatorQuoteBook> book = std::make_shared<SimulatorQuoteBook>();
     std::unique_ptr<SimulatorMarketDataBinding> binding;
     void SetUp() override { ASSERT_TRUE(router.register_provider(md::MarketDataProviderId{1}, *provider)); }
-    void bind(SimulatorPriceSide side = SimulatorPriceSide::REFERENCE, std::int64_t age = 0) {
+    void bind(SimulatorPriceSide side = SimulatorPriceSide::REFERENCE, std::int64_t age = 0,
+              std::uint32_t digits = 2) {
         binding = std::make_unique<SimulatorMarketDataBinding>(router, provider, book,
-            SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD", side, 2, age},
+            SimulatorMarketDataConfig{md::MarketDataProviderId{1}, "EURUSD.raw", "EURUSD", side, digits, age},
             [this] { return now; });
     }
     void ready() { provider->status(md::MarketDataStreamStatus::READY); }
@@ -211,6 +219,76 @@ TEST_F(MarketFeed, PricesHaveAnExplicitSideAndFixedScale) {
         bind(side); ready(); provider->emit(0, 100);
         EXPECT_EQ(book->select("EURUSD", 0).quote->price_units,
             side == SimulatorPriceSide::BID ? 9900 : side == SimulatorPriceSide::ASK ? 10100 : 10000);
+        binding.reset();
+    }
+}
+TEST_F(MarketFeed, EqualDecimalMidpointsSettleAsStandoffWhenSpreadChanges) {
+    bind(SimulatorPriceSide::MID, 0, 5);
+    ready();
+    provider->emit_pair(0, 1.10005, 1.10008, 5);
+    auto simulator = core();
+    const auto id = simulator.enqueue({"EURUSD", OrderType::BUY, 1000, 60});
+    ASSERT_TRUE(id);
+    ASSERT_TRUE(simulator.process());
+    now = 60'000;
+    provider->emit_pair(now, 1.10006, 1.10007, 5);
+    ASSERT_TRUE(simulator.advance_to(now));
+    const auto trade = simulator.query(*id);
+    ASSERT_TRUE(trade);
+    ASSERT_TRUE(trade->open_quote);
+    ASSERT_TRUE(trade->close_quote);
+    EXPECT_EQ(trade->open_quote->price_units, 110007);
+    EXPECT_EQ(trade->close_quote->price_units, 110007);
+    EXPECT_EQ(trade->outcome, TradeState::STANDOFF);
+    EXPECT_EQ(trade->net_profit_minor, 0);
+    EXPECT_EQ(simulator.account().balance_minor, 100000);
+    EXPECT_EQ(simulator.account().exposure_minor, 0);
+}
+TEST_F(MarketFeed, MidpointRecoversDecimalUnitsNearTheExactGridLimit) {
+    bind(SimulatorPriceSide::MID, 0, 8);
+    ready();
+    // The upper price round-trips from its units, but scaling it gives units + 0.5.
+    provider->emit_pair(0, 45035996.27370490, 45035996.27370492, 8);
+    const auto quote = book->select("EURUSD", 0);
+    ASSERT_TRUE(quote.quote);
+    EXPECT_EQ(quote.quote->price_units, 4'503'599'627'370'491LL);
+}
+TEST_F(MarketFeed, MidpointRoundsOnceForOffGridSides) {
+    bind(SimulatorPriceSide::MID);
+    ready();
+    provider->emit_pair(0, 1.001, 1.006, 2);
+    const auto quote = book->select("EURUSD", 0);
+    ASSERT_TRUE(quote.quote);
+    EXPECT_EQ(quote.quote->price_units, 100);
+}
+TEST_F(MarketFeed, MidpointRejectsInvalidSidesAndOutOfRangePrices) {
+    bind(SimulatorPriceSide::MID);
+    ready();
+    const auto inf = std::numeric_limits<double>::infinity();
+    provider->emit_pair(0, 0, 1, 2);
+    provider->emit_pair(0, -1, 2, 2);
+    provider->emit_pair(0, 2, 1, 2);
+    provider->emit_pair(0, 1, inf, 2);
+    provider->emit_pair(0, std::numeric_limits<double>::quiet_NaN(), 1, 2);
+    provider->emit_pair(0, 1e18, 1e18, 2);
+    EXPECT_FALSE(book->select("EURUSD", 0).quote);
+    provider->emit_pair(0, 1.01, 1.03, 2);
+    const auto quote = book->select("EURUSD", 0);
+    ASSERT_TRUE(quote.quote);
+    EXPECT_EQ(quote.quote->price_units, 102);
+}
+TEST_F(MarketFeed, MidpointIsSpreadIndependentAtEachSupportedScale) {
+    double factor = 1;
+    for (std::uint32_t digits = 0; digits <= 8; ++digits, factor *= 10) {
+        bind(SimulatorPriceSide::MID, 0, digits);
+        ready();
+        for (int gap = 0; gap < 4; ++gap) {
+            ++now;
+            provider->emit_pair(now, (110006 - gap) / factor, (110007 + gap) / factor, digits);
+            const auto quote = book->select("EURUSD", now);
+            ASSERT_TRUE(quote.quote);
+            EXPECT_EQ(quote.quote->price_units, 110007) << digits << " " << gap;
+        }
         binding.reset();
     }
 }

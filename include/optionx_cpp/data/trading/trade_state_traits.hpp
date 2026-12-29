@@ -19,7 +19,7 @@ namespace optionx {
         return state == TradeState::LOSS;
     }
 
-    /// \brief Returns true if the state represents a standoff (no outcome).
+    /// \brief Returns true for a settled draw (standoff), distinct from a refund.
     inline bool is_standoff(TradeState state) noexcept {
         return state == TradeState::STANDOFF;
     }
