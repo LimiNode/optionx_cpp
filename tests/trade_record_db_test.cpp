@@ -976,6 +976,230 @@ TEST(TradeRecordDBTest, AmbiguousBrokerMatchDoesNotSelectFirstAccount) {
     EXPECT_EQ(db.count(), 2u);
 }
 
+TEST(TradeRecordDBTest, CrossedBrokerKeysNeverAllocateOrPublishAnExtraLeg) {
+    const auto config = make_config("trade_crossed");
+    auto a = make_record(11, 1712345600125, 402, "A");
+    a.trade_id = 77;
+    a.signal_id = 42;
+    a.trade_state = optionx::TradeState::WIN;
+    a.profit = 8;
+    auto b = a;
+    b.trade_id = 78;
+    b.unique_id = 12;
+    b.option_id = 403;
+    b.option_hash = "B";
+    auto incoming = a;
+    incoming.trade_id = 0;
+    incoming.unique_id = 0;
+    incoming.option_hash = "B";
+    const auto verify = [&](TradeRecordDB& db) {
+        EXPECT_EQ(db.count(), 2u);
+        EXPECT_EQ(db.find_by_trade_id(77).record.to_bytes(), a.to_bytes());
+        EXPECT_EQ(db.find_by_trade_id(78).record.to_bytes(), b.to_bytes());
+        EXPECT_EQ(db.find_by_uid(11).record.trade_id, 77u);
+        EXPECT_EQ(db.find_by_uid(12).record.trade_id, 78u);
+        EXPECT_FALSE(db.find_by_uid(13).found);
+        EXPECT_FALSE(db.find_by_trade_id(79).found);
+        optionx::TradeStatsQuery q;
+        q.metrics = {optionx::TradeMetric::PROFIT};
+        const auto stats = db.get_stats(q);
+        ASSERT_TRUE(stats.ok());
+        EXPECT_DOUBLE_EQ(stats.stats.total_profit, 16);
+    };
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.upsert_batch({a, b}).ok());
+        for (auto bad : {incoming, make_record(0, a.open_date, 402, "C"),
+                         make_record(0, a.open_date, 404, "A"),
+                         make_record(0, a.open_date, 402, "A", "GBPUSD")}) {
+            const auto result = db.upsert(bad);
+            EXPECT_EQ(result.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+            EXPECT_EQ(result.record.trade_id, 0u);
+        }
+        bool rejected = false;
+        ASSERT_EQ(db.enqueue_upsert(incoming, [&](const auto& result) {
+            rejected = result.status == TradeRecordDBStatus::INVALID_ARGUMENT &&
+                       result.record.trade_id == 0;
+        }), TradeRecordDBStatus::SUCCESS);
+        db.process();
+        EXPECT_TRUE(rejected);
+        const auto batch = db.upsert_batch({make_record(13, a.open_date, 405, "D"), incoming});
+        EXPECT_EQ(batch.status, TradeRecordDBStatus::INVALID_ARGUMENT);
+        EXPECT_TRUE(batch.records.empty());
+        verify(db);
+    }
+    TradeRecordDB reopened(config);
+    verify(reopened);
+    EXPECT_EQ(reopened.get_trade_id(), 79u);
+}
+
+TEST(TradeRecordDBTest, BrokerKeysAreScopedAndSimulatorCommandsAreRunLocal) {
+    TradeRecordDB db(make_config("trade_scoped_keys"));
+    auto rec = make_record(0, 1712345600125, 402, "A");
+    auto other = rec;
+    other.account_type = optionx::AccountType::REAL;
+    auto third = rec;
+    third.account_id++;
+    third.option_hash = "B";
+    ASSERT_TRUE(db.upsert_batch({rec, other, third}).ok());
+    EXPECT_EQ(db.count(), 3u);
+    rec.platform_type = optionx::PlatformType::SIMULATOR;
+    rec.option_hash = "optionx.sim/v1:1:a:7001:1:x:402";
+    const auto first = db.upsert(rec);
+    ASSERT_TRUE(first.ok());
+    rec.option_hash = "optionx.sim/v1:1:a:7001:1:y:402";
+    const auto second = db.upsert(rec);
+    ASSERT_TRUE(second.ok());
+    EXPECT_NE(first.record.trade_id, second.record.trade_id);
+    EXPECT_EQ(db.upsert(rec).record.trade_id, second.record.trade_id);
+    rec.option_id++;
+    EXPECT_EQ(db.upsert(rec).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    rec.option_hash.clear();
+    EXPECT_EQ(db.upsert(rec).status, TradeRecordDBStatus::INVALID_ARGUMENT);
+    rec.option_id = 0;
+    rec.signal_id = 42;
+    ASSERT_TRUE(db.upsert_batch({rec, rec}).ok());
+    EXPECT_EQ(db.count(), 7u);
+}
+
+TEST(TradeRecordDBTest, SimulatorHistoryDoesNotUseCommandNumbersToOverrideLocalOwners) {
+    TradeRecordDB db(make_config("trade_sim_history"));
+    auto legacy = make_record(11, 1712345600125, 402, "");
+    legacy.platform_type = optionx::PlatformType::SIMULATOR;
+    legacy.trade_id = 77;
+    auto other = legacy;
+    other.unique_id = 12;
+    other.trade_id = 78;
+    other.option_hash = "optionx.sim/v1:1:a:7001:1:y:402";
+    ASSERT_TRUE(db.upsert_batch({legacy, other}).ok());
+
+    TradeRecord row;
+    row.platform_type = legacy.platform_type;
+    row.account_type = legacy.account_type;
+    row.account_id = legacy.account_id;
+    row.option_id = 402;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    row.trade_id = other.trade_id;
+    EXPECT_EQ(db.reconcile_history(row).record.option_hash, other.option_hash);
+    row.unique_id = legacy.unique_id;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    row.trade_id = 0;
+    row.option_hash = "optionx.sim/v1:1:a:7001:1:x:402";
+    const auto enriched = db.reconcile_history(row);
+    ASSERT_TRUE(enriched.ok()) << enriched.message;
+    EXPECT_EQ(enriched.record.trade_id, legacy.trade_id);
+    row.unique_id = 0;
+    EXPECT_EQ(db.reconcile_history(row).record.trade_id, legacy.trade_id);
+    row.option_hash = other.option_hash;
+    EXPECT_EQ(db.reconcile_history(row).record.trade_id, other.trade_id);
+    row.trade_id = legacy.trade_id;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    EXPECT_EQ(db.count(), 2u);
+    EXPECT_EQ(db.get_trade_id(), 79u);
+}
+
+TEST(TradeRecordDBTest, ReconcileHistoryPreservesLocalFactsAndSettlesOnce) {
+    const auto config = make_config("trade_history_import");
+    auto local = make_record(11, 1712345600125, 402, "A");
+    local.trade_id = (optionx::TradeId{1} << 53) + 77;
+    local.signal_id = 42;
+    local.bridge_id = 3;
+    local.user_data = "local";
+    local.set_last_in_group(true);
+    auto settled = local;
+    settled.trade_state = settled.live_state = optionx::TradeState::STANDOFF;
+    settled.profit = 0;
+    settled.close_price = settled.open_price;
+    settled.set_close_balance(0);
+
+    TradeRecord row;
+    row.platform_type = local.platform_type;
+    row.account_id = local.account_id;
+    row.account_type = local.account_type;
+    row.option_id = local.option_id;
+    row.trade_state = row.live_state = settled.trade_state;
+    row.close_price = settled.close_price;
+    row.set_close_balance(0);
+    {
+        TradeRecordDB db(config);
+        ASSERT_TRUE(db.write(local).ok());
+        EXPECT_FALSE(db.upsert(row).ok()); // Full snapshots still require evidence.
+        const auto imported = db.reconcile_history(row);
+        ASSERT_TRUE(imported.ok()) << imported.message;
+        EXPECT_EQ(imported.record.to_bytes(), settled.to_bytes());
+    }
+    TradeRecordDB db(config);
+    EXPECT_EQ(db.reconcile_history(row).record.to_bytes(), settled.to_bytes());
+    row.option_hash = "B";
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    row.option_hash.clear();
+    row.trade_state = optionx::TradeState::IN_PROGRESS;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    row.trade_state = optionx::TradeState::LOSS;
+    row.profit = -15;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    EXPECT_EQ(db.find_by_uid(11).record.to_bytes(), settled.to_bytes());
+    EXPECT_EQ(db.count(), 1u);
+    EXPECT_EQ(db.get_trade_id(), local.trade_id + 1);
+}
+
+TEST(TradeRecordDBTest, ReconcileByStringOrLocalKeyAndRejectUnprovenLegs) {
+    TradeRecordDB db(make_config("trade_history_keys"));
+    auto leg = make_record(11, 1712345600125, 0, "");
+    leg.signal_id = 42;
+    leg.trade_id = 77;
+    auto sibling = leg;
+    sibling.trade_id++;
+    sibling.unique_id++;
+    ASSERT_TRUE(db.upsert_batch({leg, sibling}).ok());
+    TradeRecord row;
+    row.platform_type = leg.platform_type;
+    row.account_type = leg.account_type;
+    row.account_id = leg.account_id;
+    row.signal_id = leg.signal_id;
+    row.open_date = leg.open_date;
+    row.amount = leg.amount;
+    row.symbol = leg.symbol;
+    row.order_type = leg.order_type;
+    row.unique_hash = leg.unique_hash;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    auto q = optionx::TradeRecordQuery::all();
+    q.selection.time_field = optionx::TradeRecordTimeField::OPEN_DATE;
+    q.selection.start_ms = row.open_date;
+    q.selection.stop_ms = row.open_date + 1;
+    auto& f = q.selection.filter;
+    f.account_ids = {row.account_id};
+    f.symbols = {row.symbol};
+    f.order_types = {row.order_type};
+    f.min_amount = f.max_amount = row.amount;
+    EXPECT_EQ(db.find_records(q).records.size(), 2u);
+    row.unique_id = leg.unique_id;
+    row.option_hash = "string-key";
+    EXPECT_EQ(db.reconcile_history(row).record.trade_id, 77u);
+    row.unique_id = 0;
+    row.unique_hash.clear();
+    row.signal_id = 0;
+    EXPECT_EQ(db.reconcile_history(row).record.unique_id, 11);
+    row.trade_id = sibling.trade_id;
+    EXPECT_FALSE(db.reconcile_history(row).ok()); // Key already attached to the other leg.
+    row.option_hash.clear();
+    ++row.account_id;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    --row.account_id;
+    row.close_price = 1.25;
+    EXPECT_EQ(db.reconcile_history(row).record.unique_id, 12);
+    EXPECT_EQ(db.find_by_trade_id(78).record.close_price, 1.25);
+    row.trade_id = 0;
+    row.option_hash = "independent";
+    row.account_type = optionx::AccountType::UNKNOWN;
+    EXPECT_FALSE(db.reconcile_history(row).ok());
+    row.account_type = leg.account_type;
+    ASSERT_EQ(db.reconcile_history(row).record.trade_id, 79u);
+    EXPECT_EQ(db.reconcile_history(row).record.trade_id, 79u);
+    EXPECT_EQ(db.count(), 3u);
+    EXPECT_EQ(db.get_trade_id(), 80u);
+}
+
 TEST(TradeRecordDBTest, TwoScopedBrokerMatchesRequireExplicitPhysicalId) {
     TradeRecordDB db(make_config("trade_record_db_duplicate_broker"));
     auto rec = make_record(0, 1712345600125);

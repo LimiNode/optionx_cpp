@@ -55,6 +55,62 @@ calls `process()` to run pending work, or `run()` to delegate DB work to a
 worker. Callbacks run during `process()`, `flush()` or `shutdown()` on
 the caller. No extra queue, thread or transaction around broker calls.
 
+## Broker history
+
+For trades opened here, reserve a physical ID with `db.assign_trade_id(request)`
+before submission. Carry that ID through the result and local snapshots, even
+when the broker returns no ID. One signal can have multiple independent legs.
+Neither a shared `signal_id` nor a user-supplied `unique_hash` is a lookup key.
+
+For a sparse history row, set the verified platform, local account and
+DEMO/REAL realm on the host. Pass only normalized, authoritative identifiers:
+
+```cpp
+row.account_id = account_id;
+auto result = db.reconcile_history(row);
+if (!result.ok()) throw std::runtime_error(result.message);
+const auto physical_id = result.record.trade_id;
+```
+
+The explicit physical ID selects the owner first; a positive request UID can
+select it next. A supplied broker key must not point at a different owner.
+Unmatched keyed rows can create a new physical trade. Do not copy a broker
+order number into the local ID. Within the same platform/account/realm:
+
+- Intrade Bar history normally supplies numeric `option_id`. String-based
+  adapters may supply only `option_hash`. When both are populated they are
+  assertions about the same execution. If the second value is not a stable
+  key, omit it when normalizing. A match on either key triggers validation
+  of the other, not silent insertion (402/A + 403/B cannot imply 402/B).
+  A changed symbol is conflicting evidence, not a new account scope.
+- For SIM supply the complete mapper-generated `option_hash`, not a bare
+  command number. Different runs or instances can reuse the same number.
+  The adapter owns the encoding; storage treats the full key as opaque.
+  An overlapping legacy numeric-only row needs an explicit physical ID or
+  an already bound UID. A matching command number can corroborate that
+  owner, but cannot select it or change its full key.
+- No local, request or authoritative external key: reconciliation rejects the
+  row. To inspect possible matches, use `find_records` with `OPEN_DATE`, a
+  bounded time window and filters `platform_types`, `account_ids`,
+  `account_types`, `symbols`, `order_types`, `min_amount` and `max_amount`.
+  Even a single candidate is not proof: external trades and identical legs
+  are possible. No heuristic writes, resubmission or signal-based deduplication.
+
+On a match, missing identity fields are retained and known ones checked.
+Local placement/send timing, bridge, strategy, group, user data and comments
+stay local. Positive execution timestamps and stake, nonzero prices/payout,
+known states, flagged balances (including zero) and supplied spread are
+observations. Duration fills a gap. A financial result includes net profit,
+even zero; supply its complete value. A stale nonfinal state or conflicting
+settlement cannot replace a settled one. Deliberate corrections require a
+verified full snapshot via explicit-ID `upsert`. Repeating a normalized row
+does not allocate another ID or count profit twice.
+
+Reconciliation and index updates run in one local write transaction. Broker
+key verification scans the history without retaining all candidates. Ordinary
+explicit-ID and matched UID snapshot writes stay indexed; no global broker
+index, schema change, new background task or cross-platform transaction.
+
 ## Source changes
 
 - Move `query.filter`, `start_ms`, `stop_ms`, `range_mode`, `time_field`,
