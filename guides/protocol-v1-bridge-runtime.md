@@ -26,6 +26,22 @@ The runtime types live in `optionx::bridges::protocol_v1`:
 - `BridgeProtocolNamedPipeConfig` and `BridgeProtocolNamedPipeBridge` for the
   same protocol over a local named pipe.
 
+## Configuration Callbacks
+
+For both transports, register callbacks on the object passed to
+`configure()`. The bridge dispatches one final result outside the lifecycle
+lock. Success means the configuration was installed, not that the transport
+has started. A callback can start the bridge, inspect ports or request stop.
+Validation failure, wrong type and rejection while active do not replace the
+installed configuration. A null pointer has no callback.
+
+The existing synchronous `IBridgeConfig` dispatcher propagates a throwing
+handler to the caller; it does not roll back an installed configuration or
+retry delivery. Catch exceptions inside handlers if subsequent listeners
+must run. A pipe callback cannot wait for its own stop: configuration is
+rejected while stopping there, and a nested start returns. An external pipe
+owner can still wait for stop to finish and configure the next run.
+
 ## HTTP/WebSocket Runtime
 
 Minimal application flow:

@@ -193,21 +193,24 @@ namespace optionx::bridges::protocol_v1 {
 
             auto next_config = std::make_shared<BridgeProtocolServerConfig>(*typed);
             const auto validation = next_config->validate();
-            config->dispatch_callbacks(validation.first, validation.second);
             if (!validation.first) {
+                config->dispatch_callbacks(false, validation.second);
                 return false;
             }
 
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            if (m_state->phase != RuntimePhase::Stopped) {
-                config->dispatch_callbacks(
-                    false,
-                    "Bridge Protocol v1 server cannot be reconfigured while running.");
-                return false;
+            bool applied = false;
+            {
+                std::lock_guard<std::mutex> lock(m_state->mutex);
+                if (m_state->phase == RuntimePhase::Stopped) {
+                    m_state->stream_id = make_stream_id();
+                    m_state->config = std::move(next_config);
+                    applied = true;
+                }
             }
-            m_state->config = std::move(next_config);
-            m_state->stream_id = make_stream_id();
-            return true;
+            // Host callbacks can read ports, start or stop this bridge.
+            config->dispatch_callbacks(applied, applied ? validation.second :
+                "Bridge Protocol v1 server cannot be reconfigured while running.");
+            return applied;
         }
 
         /// \brief Returns the status callback slot.
@@ -334,7 +337,7 @@ namespace optionx::bridges::protocol_v1 {
 
         /// \brief Starts configured HTTP and WebSocket transports.
         void run() override {
-            auto config = get_config_or_throw();
+            std::shared_ptr<BridgeProtocolServerConfig> config;
             std::uint64_t generation = 0;
 #ifdef OPTIONX_ENABLE_BRIDGE_PROTOCOL_TEST_HOOKS
             std::function<void()> before_running;
@@ -360,6 +363,10 @@ namespace optionx::bridges::protocol_v1 {
                 std::lock_guard<std::mutex> lock(m_state->mutex);
                 if (m_state->phase != RuntimePhase::Stopped) {
                     return;
+                }
+                config = m_state->config;
+                if (!config) {
+                    throw std::invalid_argument("Bridge Protocol v1 server is not configured.");
                 }
                 m_state->phase = RuntimePhase::Starting;
                 generation = ++m_state->lifecycle_generation;
@@ -736,14 +743,6 @@ namespace optionx::bridges::protocol_v1 {
         std::shared_ptr<BridgeProtocolServerConfig> get_config() const {
             std::lock_guard<std::mutex> lock(m_state->mutex);
             return m_state->config;
-        }
-
-        std::shared_ptr<BridgeProtocolServerConfig> get_config_or_throw() const {
-            auto config = get_config();
-            if (!config) {
-                throw std::invalid_argument("Bridge Protocol v1 server is not configured.");
-            }
-            return config;
         }
 
         std::string current_stream_id() const {

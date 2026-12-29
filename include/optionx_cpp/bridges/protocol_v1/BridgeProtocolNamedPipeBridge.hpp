@@ -193,24 +193,26 @@ namespace optionx::bridges::protocol_v1 {
 
             auto next_config = std::make_shared<BridgeProtocolNamedPipeConfig>(*typed);
             const auto validation = next_config->validate();
-            config->dispatch_callbacks(validation.first, validation.second);
             if (!validation.first) {
+                config->dispatch_callbacks(false, validation.second);
                 return false;
             }
 
-            std::unique_lock<std::mutex> lock(m_state->mutex);
-            while (m_state->phase == RuntimePhase::Stopping) {
-                m_state->lifecycle_cv.wait(lock);
+            bool applied = false;
+            {
+                std::unique_lock<std::mutex> lock(m_state->mutex);
+                while (m_state->phase == RuntimePhase::Stopping && !is_inside_callback()) {
+                    m_state->lifecycle_cv.wait(lock);
+                }
+                if (m_state->phase == RuntimePhase::Stopped) {
+                    m_state->stream_id = make_stream_id();
+                    m_state->config = std::move(next_config);
+                    applied = true;
+                }
             }
-            if (m_state->phase != RuntimePhase::Stopped) {
-                config->dispatch_callbacks(
-                    false,
-                    "Bridge Protocol v1 named-pipe bridge cannot be reconfigured while running.");
-                return false;
-            }
-            m_state->config = std::move(next_config);
-            m_state->stream_id = make_stream_id();
-            return true;
+            config->dispatch_callbacks(applied, applied ? validation.second :
+                "Bridge Protocol v1 named-pipe bridge cannot be reconfigured while running.");
+            return applied;
         }
 
         /// \brief Returns the status callback slot.
@@ -277,32 +279,27 @@ namespace optionx::bridges::protocol_v1 {
 
         /// \brief Starts the named-pipe transport.
         void run() override {
-            auto config = get_config_or_throw();
 #           if defined(_WIN32)
+            std::shared_ptr<SimpleNamedPipe::NamedPipeServer> server;
             {
                 std::unique_lock<std::mutex> lock(m_state->mutex);
                 while (m_state->phase == RuntimePhase::Starting ||
                        m_state->phase == RuntimePhase::Stopping) {
+                    if (is_inside_callback()) return;
                     m_state->lifecycle_cv.wait(lock);
                 }
                 if (m_state->phase == RuntimePhase::Running) {
                     return;
                 }
-            }
-
-            SimpleNamedPipe::ServerConfig server_config(
-                config->named_pipe,
-                config->buffer_size,
-                config->pipe_timeout_ms);
-            server_config.write_limits.max_message_size = max_pipe_frame_bytes(*config);
-            auto server = std::make_shared<SimpleNamedPipe::NamedPipeServer>(server_config);
-            configure_server_callbacks(server);
-
-            {
-                std::lock_guard<std::mutex> lock(m_state->mutex);
-                if (m_state->phase != RuntimePhase::Stopped) {
-                    return;
+                const auto& config = m_state->config;
+                if (!config) {
+                    throw std::invalid_argument("Bridge Protocol v1 named-pipe bridge is not configured.");
                 }
+                SimpleNamedPipe::ServerConfig server_config(
+                    config->named_pipe, config->buffer_size, config->pipe_timeout_ms);
+                server_config.write_limits.max_message_size = max_pipe_frame_bytes(*config);
+                server = std::make_shared<SimpleNamedPipe::NamedPipeServer>(server_config);
+                configure_server_callbacks(server);
                 m_state->phase = RuntimePhase::Starting;
                 m_state->server = server;
                 m_state->client_ids.clear();
@@ -325,7 +322,7 @@ namespace optionx::bridges::protocol_v1 {
                 notify_status(BridgeStatus::SERVER_START_FAILED, {}, ex.what());
             }
 #           else
-            (void)config;
+            get_config_or_throw();
             notify_status(
                 BridgeStatus::SERVER_START_FAILED,
                 {},
