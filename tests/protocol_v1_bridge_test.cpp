@@ -3469,6 +3469,54 @@ TEST(BridgeProtocolServerBridge, NewHttpCallbackCannotEnterWhilePendingShutdownD
     bridge.shutdown();
 }
 
+namespace {
+void stop_before_transport_start(bool use_http, bool fail_start) {
+    namespace proto = optionx::bridges::protocol_v1;
+    using namespace std::chrono_literals;
+    auto config = test_config();
+    config.enable_http = use_http;
+    config.enable_websocket = !use_http;
+    std::promise<void> entered, release;
+    auto released = release.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.before_transport_start = [&] {
+        entered.set_value();
+        if (released.wait_for(5s) != std::future_status::ready || fail_start)
+            throw std::runtime_error("controlled startup failure");
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    auto running = std::async(std::launch::async, [&] { bridge.run(); });
+    ASSERT_EQ(entered.get_future().wait_for(5s), std::future_status::ready);
+    auto stopping = std::async(std::launch::async, [&] { bridge.shutdown(); });
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!bridge.stopping_for_test() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_TRUE(bridge.stopping_for_test());
+    EXPECT_EQ(stopping.wait_for(10ms), std::future_status::timeout);
+    release.set_value();
+    running.get();
+    stopping.get();
+    EXPECT_EQ(bridge.bound_http_port(), 0);
+    EXPECT_EQ(bridge.bound_websocket_port(), 0);
+    bridge.set_test_hooks({});
+    bridge.run();
+    EXPECT_NE(use_http ? bridge.bound_http_port() : bridge.bound_websocket_port(), 0);
+    bridge.shutdown();
+}
+} // namespace
+
+TEST(BridgeProtocolServerBridge, ShutdownBeforeHttpWorkerStartJoinsAndRestarts) {
+    stop_before_transport_start(true, false);
+    stop_before_transport_start(true, true);
+}
+
+TEST(BridgeProtocolServerBridge, ShutdownBeforeWebsocketWorkerStartJoinsAndRestarts) {
+    stop_before_transport_start(false, false);
+    stop_before_transport_start(false, true);
+}
+
 TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) {
     namespace proto = optionx::bridges::protocol_v1;
 
@@ -3479,23 +3527,13 @@ TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) 
         proto::BridgeProtocolServerBridge bridge;
         ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
 
-        std::atomic<bool> run_entered{false};
-        std::thread run_thread([&]() {
-            run_entered.store(true);
-            bridge.run();
-        });
-        for (int i = 0; i < 50 && !run_entered.load(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-
+        auto running = std::async(std::launch::async, [&] { bridge.run(); });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!bridge.lifecycle_generation_for_test() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_NE(bridge.lifecycle_generation_for_test(), 0u);
         bridge.shutdown();
-        if (run_thread.joinable()) {
-            run_thread.join();
-        }
-        for (int i = 0; i < 50 && bridge.bound_http_port() != 0; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        running.get();
         EXPECT_EQ(bridge.bound_http_port(), 0);
 
         bridge.run();
