@@ -1224,7 +1224,7 @@ if(OPTIONX_BUILD_TESTS)
 
         add_executable(${test_name} ${test_src})
         target_compile_features(${test_name} PRIVATE cxx_std_17)
-        if(test_name MATCHES "^simulator_(market_data|api|platform)_.*test$")
+        if(test_name MATCHES "^simulator_(market_data|api|platform|history)_.*test$")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             find_package(Threads REQUIRED)
