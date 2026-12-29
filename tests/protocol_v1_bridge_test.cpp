@@ -18,6 +18,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -3197,92 +3198,67 @@ TEST(BridgeProtocolServerBridge, ShutdownInitiatedByHttpWorkerDoesNotDeadlock) {
     bridge.shutdown();
 }
 
-#if !defined(_WIN32)
 TEST(BridgeProtocolServerBridge, NewHttpCallbackCannotEnterWhilePendingShutdownDrains) {
     namespace proto = optionx::bridges::protocol_v1;
 
     auto config = test_config();
     config.enable_websocket = false;
 
+    std::promise<void> shutdown_requested;
+    std::promise<void> release;
+    auto released = release.get_future();
+    std::atomic<int> signal_callbacks{0};
     proto::BridgeProtocolServerBridge bridge;
     ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
-
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool first_callback_entered = false;
-    bool release_first_callback = false;
-    std::atomic<int> signal_callbacks{0};
     bridge.on_signal_id() = []() { return optionx::SignalId{94}; };
     bridge.on_trade_signal() = [&](std::unique_ptr<optionx::TradeSignal>) {
         const auto count = ++signal_callbacks;
         if (count != 1) {
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            first_callback_entered = true;
-        }
-        cv.notify_all();
+        // Callback entry alone does not close admission to the next request.
         bridge.shutdown();
-        std::unique_lock<std::mutex> lock(mutex);
-        cv.wait_for(lock, std::chrono::seconds(5), [&release_first_callback]() {
-            return release_first_callback;
-        });
+        shutdown_requested.set_value();
+        released.wait_for(std::chrono::seconds(5));
     };
 
     bridge.run();
     ASSERT_TRUE(wait_for_http_port(bridge));
 
-    nlohmann::json first_response;
-    std::thread first_request([&]() {
-        first_response = post_json(
+    auto first = std::async(std::launch::async, [&]() {
+        return post_json(
             config,
             bridge.bound_http_port(),
-            trade_command("trade-pending-shutdown-a", "idem-pending-shutdown-a"));
+            trade_command("trade-pending-shutdown-a", "idem-pending-shutdown-a"),
+            8);
     });
 
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(5), [&first_callback_entered]() {
-            return first_callback_entered;
-        }));
+    if (shutdown_requested.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        release.set_value();
+        first.get();
+        FAIL() << "Timed out waiting for the shutdown request";
     }
 
-    nlohmann::json rejected;
-    std::atomic<bool> second_done{false};
-    std::atomic<bool> second_failed{false};
-    std::thread second_request([&]() {
+    auto second = std::async(std::launch::async, [&]() -> nlohmann::json {
         try {
-            rejected = post_json(
+            return post_json(
                 config,
                 bridge.bound_http_port(),
                 trade_command("trade-pending-shutdown-b", "idem-pending-shutdown-b"),
                 1);
-        } catch (...) {
-            second_failed.store(true);
+        } catch (const std::system_error&) {
+            return nullptr; // The transport can close instead of sending a rejection.
         }
-        second_done.store(true);
     });
 
-    for (int i = 0; i < 20 && !second_done.load(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    second.wait_for(std::chrono::milliseconds(200));
     EXPECT_EQ(signal_callbacks.load(), 1);
-    if (second_done.load() && !second_failed.load()) {
+    release.set_value();
+    const auto first_response = first.get();
+    const auto rejected = second.get();
+    if (!rejected.is_null()) {
+        ASSERT_TRUE(rejected.contains("error")) << rejected.dump();
         EXPECT_EQ(rejected.at("error").at("data").at("code").get<std::string>(), "server_stopping");
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        release_first_callback = true;
-    }
-    cv.notify_all();
-
-    if (first_request.joinable()) {
-        first_request.join();
-    }
-    if (second_request.joinable()) {
-        second_request.join();
     }
 
     EXPECT_EQ(first_response.at("result").at("status").get<std::string>(), "accepted");
@@ -3292,7 +3268,6 @@ TEST(BridgeProtocolServerBridge, NewHttpCallbackCannotEnterWhilePendingShutdownD
     ASSERT_TRUE(wait_for_http_port(bridge));
     bridge.shutdown();
 }
-#endif
 
 TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) {
     namespace proto = optionx::bridges::protocol_v1;
