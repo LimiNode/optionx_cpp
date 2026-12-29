@@ -171,20 +171,13 @@ throughput. Ubuntu/GCC and exact-head workflow results belong to PR checks and
 must not be inferred from these local Windows runs. Both workflows explicitly
 build/run new tests, aggregate consumer and full execution benchmark.
 
-## Before SIM-4
+## SIM-4 Boundary
 
-These are proposals, not implemented persistence or DTO adapters:
-
-1. Allocate a persisted versioned simulator run/epoch identity before the
-   first durable command; resume the same epoch/counter after recovery, and
-   create a new epoch for an independent run. Use a collision-checked namespace
-   such as `sim/v1/<run>/<account>/<command>`. Keep virtual string identity in
-   full; `TradeResult` and `TradeRecord` have string `option_hash`, signed int64
-   `option_id`, and uint32 `trade_id` (not a `broker_trade_id` field). Propose a
-   source-qualified virtual `option_hash`, absent numeric broker identity and
-   separately allocated checked persistent `trade_id`. Do not truncate/hash a
-   virtual string or reuse a real broker identity. Review namespace separation,
-   DTO/storage ID widths and migration before implementing this projection.
+1. Follow [SIM-4A identity](simulator-api-contract.md): unsigned 64-bit local
+   `trade_id`, signed 64-bit run-local command `option_id`, and full versioned
+   instance/account/run/command `option_hash`. The [SIM-4B facade](simulator-platform.md)
+   accepts a host-owned new run ID. It never resumes the scenario counter
+   or reuses the number alone to resolve a historical trade.
 2. Preserve currency, money decimals, stake, integer net P&L, policy revision
    and half-up rounding as authoritative facts. Convert to `TradeResult` doubles
    once at the boundary under the persisted normalization profile; profit means
@@ -194,8 +187,8 @@ These are proposals, not implemented persistence or DTO adapters:
    evidence, compatible price semantics and explicit finalization; the first
    SIM-3C subset does not authorize cross-source settlement or clock correction.
 
-No real-time scheduler, JSON config adapter, durable simulator history, live
-trading, SIM-4 facade or Trading System integration is authorized by SIM-3.
+No real-time scheduler, JSON config adapter, durable simulator ledger or live
+trading is included in this contract.
 
 Related: [SIM-2](simulator-core.md), [policy](simulator-platform-contract.md),
 [Router](market-data-router.md).

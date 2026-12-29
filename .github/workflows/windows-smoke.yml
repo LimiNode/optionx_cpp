@@ -103,11 +103,12 @@ jobs:
           simulator_core_consumer_test simulator_core_example simulator_policy_benchmark
           simulator_market_data_test simulator_market_data_consumer_test simulator_execution_benchmark
           simulator_api_contract_test simulator_api_consumer_test simulator_api_contract_example
-          simulator_data_consumer_test
+          simulator_data_consumer_test simulator_platform_test simulator_platform_example
 
       - name: Run offline simulator core, C++17 consumer and examples
         shell: pwsh
         run: |
+          $env:PATH = "$PWD\build-windows\bin;$PWD\build-windows\Debug;$env:PATH"
           .\build-windows\Debug\simulator_core_test.exe --gtest_brief=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\simulator_core_consumer_test.exe
@@ -129,6 +130,10 @@ jobs:
           .\build-windows\Debug\simulator_data_consumer_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\simulator_api_contract_example.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\simulator_platform_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\simulator_platform_example.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build MetaTrader path discovery test

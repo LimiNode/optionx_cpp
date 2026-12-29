@@ -1,8 +1,8 @@
 # Simulator SIM-4A: Public API Boundary
 
-Status: Draft contract and executable DTO prototype. The public
-`SimulatorPlatform` runtime is **not implemented** by this PR. Independent
-review of this boundary precedes that implementation. The supported opt-in
+Status: SIM-4A contract and executable DTO prototype. The public
+[SIM-4B runtime](simulator-platform.md) implements this boundary separately.
+The supported opt-in
 include is `<optionx_cpp/simulator_api.hpp>`; the existing pure
 `simulator.hpp` remains free of broker, Router runtime and storage dependencies.
 
@@ -20,13 +20,14 @@ Paths below are relative to `include/optionx_cpp/`.
 | `data/account/BaseAccountInfoData.hpp` | Implement a read model over core snapshots, not another balance owner. Use existing AccountInfoRequest availability conventions; unsupported data must not fabricate a valid zero. |
 | `data/account/TradingConditionUpdate.hpp` | Publish existing condition updates resolved from the immutable policy at owner time. Payout is net profit/stake, not stake-plus-profit. |
 | `market_data.hpp`, `simulator_market_data.hpp` | Router retains provider/subscription ownership; reuse SimulatorMarketDataBinding and QuoteBook's owned ingress, provenance and generation checks. Do not expose mutable provider internals. |
-| `platforms/SimulatorPlatform/SimulatorCore.hpp` | Sole integer ledger and economic scheduler. Current final callback alone cannot deliver every intermediate opening transition in a coarse advance; see the runtime gate below. |
+| `platforms/SimulatorPlatform/SimulatorCore.hpp` | Sole integer ledger and economic scheduler. The checkpoint observer exposes intermediate openings in a coarse advance; NOTIFY alone delivers final results. |
 
 No implementation or retry changes to IntradeBar, BaseTradingApi,
 BaseTradingPlatform or their existing callback contracts are included here.
 `ExecutionRecovery` UNKNOWN states belong to Trading System, not `TradeState`.
 
-Proposed runtime declarations (design only, not supplied by this prototype):
+Original SIM-4A design sketch (see the [actual declarations](../include/optionx_cpp/platforms/SimulatorPlatform.hpp)
+for the implemented subset, including inherited callback slots):
 
 ```cpp
 class SimulatorPlatform final : public BaseTradingPlatform {
@@ -42,7 +43,7 @@ protected:
 ```
 
 Constructor/read-model wiring, result/history overrides and the owner checkpoint
-hook are implementation work, not an already usable declaration set.
+hook are part of SIM-4B, not of the lightweight DTO include.
 
 ## Versioned Identity
 
@@ -69,9 +70,9 @@ and unchanged. It becomes a public broker-side identity only after reservation.
 
 SIM result lookup requires the full `option_hash`. If supplied, numeric ID and
 local trade ID must agree. Numeric-only lookup cannot distinguish runs and is
-rejected for SIM only; existing broker query contracts are unchanged. A future
-facade must retain an owned original TradeRequest binding per accepted command
-and enforce unique local trade IDs. The mapper checks native account/order
+rejected for SIM only; existing broker query contracts are unchanged. SIM-4B
+retains an owned original TradeRequest binding per accepted command
+and enforces unique local trade IDs. The mapper checks native account/order
 compatibility but **does not authenticate snapshot provenance or replace that
 binding**: passing another core's identical snapshot to the wrong mapper is a
 host ownership error, not a detectable global ID collision.
@@ -102,10 +103,9 @@ Policy availability, stake limits, duration eligibility and funds checks still
 belong to SimulatorCore after queue acceptance.
 
 An empty prototype mapping result is an explicit unsupported/unrepresentable
-boundary result, not a financial outcome. The future facade must validate its
-DTO-representable money envelope before accepting work and define one error
-completion for mapping failures; silently dropping an accepted callback is not
-an allowed runtime policy. The mapper itself never delivers callbacks.
+boundary result, not a financial outcome. The facade caps representable balance
+and outstanding win headroom, and reports a pre-open mapping failure through
+OPEN_ERROR. The mapper itself never delivers callbacks.
 
 Outgoing integer money is projected once to public double, with checked
 representability. The round-trip is a representability test, never a ledger
@@ -148,8 +148,8 @@ owner time, not an API for reconstructing arbitrary past snapshots.
 
 ## Owner Clock And Runtime Gate
 
-Proposed future facade: one instance per configured virtual account; manual
-clock is the first acceptance target. `run(false)` + `process()` must not sleep
+One instance per configured virtual account; manual
+clock only. `run(false)` + `process()` must not sleep
 to drive economic time. A distinct reviewed real-time mode can derive owner
 time from a monotonic anchor while preserving that same ordering.
 
@@ -164,17 +164,15 @@ coarse and fine advancement must retain SIM-3C historical generation rules.
 For `advance_to(T)` with existing earlier economic events, drain/advance each
 earlier event checkpoint **before** stamping newly arrived ingress or commands
 at T. TaskManager must not process a future command at the previous core time.
-Ingress callbacks enqueue small owned records, not direct core calls. A manual
-facade needs an explicit owner checkpoint hook integrated with existing tasks;
+Ingress callbacks enqueue small owned records, not direct core calls. The manual
+facade uses TaskManager's explicit checkpoint hook after freezing the pass;
 base periodic wall-clock processing alone does not establish this contract.
 
-The current core exposes final NOTIFY callbacks but no phase observation hook.
-Polling once after a coarse advance can lose OPEN_SUCCESS. A subsequent PR
-must add a narrowly reviewed observation boundary or equivalent integration
-that captures opening and terminal events exactly once, without replacing the
-economic scheduler. This PR does not claim that gap is solved.
+The original final NOTIFY callback alone cannot report intermediate openings.
+SIM-4B observes OPEN through the core checkpoint and keeps NOTIFY as the
+sole final delivery, so coarse advancement does not lose OPEN_SUCCESS.
 
-Future facade callbacks and ID-provider slots are per-instance and owner-loop
+Facade callbacks and ID-provider slots are per-instance and owner-loop
 confined. Public cross-thread commands use existing post_task acceptance and
 shutdown-cancel semantics. A rejected task has no callback/financial effect;
 an accepted task canceled before execution produces one pre-open cancellation.
@@ -212,10 +210,7 @@ cmake --build .build/sim4a --config Debug --target simulator_api_contract_test `
   simulator_api_consumer_test simulator_api_contract_example
 ```
 
-The example is intentionally **not** a BaseTradingApi facade. After independent
-review, the next runtime PR must demonstrate the same request/result/account
-scenario through BaseTradingPlatform + BaseTradingApi, credential-free config,
-Router binding, manual owner ordering, opening callbacks under coarse advance,
-per-instance callback isolation, task rejection/cancel and staged shutdown.
-No full facade, generic scheduler, ledger persistence, TradeRecordDB projection
-or Trading System integration is authorized by this prototype.
+The DTO example is intentionally **not** a BaseTradingApi facade. The
+[SIM-4B example](../examples/simulator_platform_example.cpp) demonstrates
+that path through BaseTradingPlatform and BaseTradingApi. Neither example
+introduces a scheduler or persists a simulator ledger.
