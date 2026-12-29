@@ -13,7 +13,7 @@ namespace optionx {
 
     /// \class IAuthData
     /// \brief Interface for handling authorization data used in API connections.
-    class IAuthData : public IEndpointConfig {
+    class IAuthData : public IPlatformConfig {
     public:
         IAuthData() = default;
 
@@ -60,7 +60,7 @@ namespace optionx {
 
         /// \brief Retrieves the API type associated with this authorization data.
         /// \return The `PlatformType` associated with this authentication data.
-        virtual PlatformType platform_type() const = 0;
+        PlatformType platform_type() const override = 0;
 
         /// \brief Registers a callback to handle authorization results.
         /// \param callback A function to be called with the authentication result.

@@ -132,7 +132,7 @@ namespace optionx::storage {
             std::int64_t stop_ms) const;
 
         /// \brief Finds the signal that currently owns the given produced trade_id.
-        SignalRecordDBReadResult find_by_trade_id(std::uint32_t trade_id) const;
+        SignalRecordDBReadResult find_by_trade_id(TradeId trade_id) const;
 
         /// \brief Finds all signal records whose canonical timestamp equals timestamp_ms.
         SignalRecordDBListResult find_by_timestamp(std::int64_t timestamp_ms) const;
@@ -175,7 +175,7 @@ namespace optionx::storage {
             list_callback_t callback = {});
 
         /// \brief Enqueues a find-by-trade-id operation.
-        SignalRecordDBStatus enqueue_find_by_trade_id(std::uint32_t trade_id, read_callback_t callback = {});
+        SignalRecordDBStatus enqueue_find_by_trade_id(TradeId trade_id, read_callback_t callback = {});
 
         /// \brief Enqueues a range query operation.
         SignalRecordDBStatus enqueue_find_range(std::int64_t start_ms, std::int64_t stop_ms, list_callback_t callback = {});
@@ -202,9 +202,10 @@ namespace optionx::storage {
         void shutdown();
 
     private:
+        friend class HistoryMigration;
         using records_table_t = mdbxc::KeyValueTable<std::uint64_t, SignalRecord>;
         using signal_id_index_table_t = mdbxc::KeyValueTable<std::uint32_t, std::uint64_t>;
-        using trade_id_index_table_t = mdbxc::KeyValueTable<std::uint32_t, std::uint64_t>;
+        using trade_id_index_table_t = mdbxc::KeyValueTable<TradeId, std::uint64_t>;
         using meta_table_t = mdbxc::ValueTable<SignalRecordDBMeta>;
 
         mdbxc::Config m_config;
@@ -256,7 +257,7 @@ namespace optionx::storage {
             std::int64_t unique_id,
             std::int64_t start_ms,
             std::int64_t stop_ms) const;
-        SignalRecordDBReadResult find_by_trade_id_no_lock(std::uint32_t trade_id) const;
+        SignalRecordDBReadResult find_by_trade_id_no_lock(TradeId trade_id) const;
         SignalRecordDBListResult find_by_timestamp_no_lock(std::int64_t timestamp_ms) const;
         SignalRecordDBListResult find_range_no_lock(std::int64_t start_ms, std::int64_t stop_ms) const;
         SignalRecordDBListResult find_records_no_lock() const;

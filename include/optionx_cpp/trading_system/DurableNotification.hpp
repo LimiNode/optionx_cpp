@@ -98,6 +98,12 @@ inline DurableNotification parse(const std::string& bytes) {
         d.at("canonical_event_id").get<std::uint64_t>() == 0 ||
         d.at("sequence").get<std::uint64_t>() == 0 || bytes != d.dump())
         throw std::invalid_argument("invalid notification evidence");
+    if (type == "PHYSICAL_SETTLEMENT_CONFIRMED") {
+        const auto& facts = d.at("payload");
+        const auto physical_id = trade_id_detail::read(facts.at("physical_trade").at("trade_id"));
+        if (physical_id != trade_id_detail::read(facts.at("settlement").at("settlement").at("trade_id")))
+            throw std::invalid_argument("notification physical trade_id mismatch");
+    }
     return {id, consumer, source, d.at("sequence"), d, bytes};
 }
 inline nlohmann::json receipt_json(const ProjectionReceipt& r) {

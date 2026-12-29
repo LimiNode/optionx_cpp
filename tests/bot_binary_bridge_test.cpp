@@ -134,6 +134,18 @@ TEST(BotBinaryBridge, ConfigRejectsRemoteHttpBindUnlessExplicitlyAllowed) {
     EXPECT_TRUE(validation.first);
 }
 
+TEST(BotBinaryBridge, ValidatesTheNumericHttpBindAddress) {
+    auto config = test_config();
+    config.address = "localhost";
+    EXPECT_TRUE(config.validate().first);
+    config.address = "[::1]";
+    EXPECT_TRUE(config.validate().first);
+    config.address = "127.invalid";
+    EXPECT_FALSE(config.validate().first);
+    config.allow_insecure_remote = true;
+    EXPECT_FALSE(config.validate().first);
+}
+
 TEST(BotBinaryBridge, RunRequiresTradeSignalCallback) {
     namespace bot = optionx::bridges::bot_binary;
 

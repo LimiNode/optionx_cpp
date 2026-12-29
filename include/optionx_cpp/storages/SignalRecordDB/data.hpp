@@ -15,7 +15,7 @@ namespace optionx::storage {
     /// \struct SignalRecordDBMeta
     /// \brief Singleton metadata stored via ValueTable in SignalRecordDB.
     struct SignalRecordDBMeta {
-        std::uint64_t db_version = 1;       ///< Database schema version.
+        std::uint64_t db_version = 2;       ///< Database schema version.
         std::uint32_t next_signal_id = 1;   ///< Next monotonic signal ID (1..UINT32_MAX).
         std::int64_t  last_update_ms = 0;   ///< Last wall-clock update time in milliseconds.
     };

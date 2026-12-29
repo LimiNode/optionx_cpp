@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -27,6 +28,7 @@
 #include "TradeRecordDB/TradeRecordStatusFixer.hpp"
 #include "TradeRecordDB/TradeStatsCalculator.hpp"
 #include "TradeRecordDB/TradeMetaStatsCalculator.hpp"
+#include "TradeRecordDB/TradeStatsCalculator.ipp"
 
 #if defined(_WIN32) || defined(_WIN64)
 
@@ -65,9 +67,9 @@ namespace optionx::storage {
     ///
     /// TradeRecordDB owns the persistent linear trade ID sequence used by
     /// TradeRequest::trade_id, TradeResult::trade_id and TradeRecord::trade_id.
-    /// The trade_id itself is a 32-bit monotonic value (1..UINT32_MAX) stored
-    /// in the low 32 bits of the composite uint64_t primary key (high 32 bits
-    /// store biased unix minutes).
+    /// Full 64-bit IDs are stored in the record and secondary index. The primary
+    /// key combines biased Unix minutes with the low 32 bits of the ID. A
+    /// collision with another full ID aborts the transaction.
     /// Direct methods execute synchronously and return result/status immediately.
     /// Buffered methods enqueue work with enqueue_*(); process() executes queued work
     /// on the caller thread when no worker is running, run() starts a worker, flush()
@@ -119,13 +121,53 @@ namespace optionx::storage {
         /// \brief Returns true when the MDBX environment and all tables are open.
         bool is_open() const;
 
+        // Main synchronous operations
+
+        /// \brief Inserts or updates a trade record, allocating or reusing trade_id as needed.
+        /// \param record Full trade snapshot to store.
+        /// \return Write result with the normalized record.
+        ///
+        /// Match order is: explicit trade_id, positive unique_id, scoped broker identity,
+        /// then a newly reserved linear trade_id. Positive UIDs are unique per physical
+        /// request in this DB; use signal_id for multiple legs. Conflicting correlations
+        /// or ambiguous broker matches return INVALID_ARGUMENT without committing.
+        /// An inferred update can fill gaps but must retain known identity evidence:
+        /// positive unique_id, unique_hash, signal_id, account_id, platform_type,
+        /// account_type, option_id, option_hash, symbol, currency, order_type and
+        /// option_type. Clearing known evidence also returns INVALID_ARGUMENT.
+        /// Use an explicit trade_id for intentional replacement after verifying ownership.
+        /// Each accepted snapshot replaces the previous record in full.
+        TradeRecordDBWriteResult upsert(TradeRecord record);
+
+        /// \brief Reconciles one normalized broker history row in a single transaction.
+        /// \details The host supplies platform, account and realm. A physical ID,
+        /// positive request UID or authoritative broker key is required. Sparse
+        /// history enriches an existing trade, never replaces its local context.
+        /// Use find_records() for unkeyed candidates; never infer identity from a signal.
+        TradeRecordDBWriteResult reconcile_history(TradeRecord row);
+
+        /// \brief Applies snapshots in input order in one write transaction.
+        /// \return All normalized snapshots on commit, or an error and no rows.
+        TradeRecordDBBatchWriteResult upsert_batch(const std::vector<TradeRecord>& records);
+
+        /// \brief Finds records matching an advanced query with filters, offset, limit, and status fixing.
+        /// \param query Query parameters including time range, field selection, filter, and pagination.
+        /// \return List result sorted according to query.ascending.
+        TradeRecordDBListResult find_records(const optionx::TradeRecordQuery& query) const;
+
+        /// \brief Summarizes an unpaged snapshot using the requested metrics and dimensions.
+        /// \return A complete report or an error; user conversions run outside MDBX.
+        TradeRecordDBStatsResult get_stats(const TradeStatsQuery& query) const;
+
+        // Identity and individual snapshots
+
         /// \brief Reserves and persists a new linear trade ID.
         /// \return New trade ID, or 0 if the DB is closed, read-only or failed.
         ///
         /// The returned ID is consumed even if no TradeRecord is written later. Use
         /// it before sending a request to a broker when callbacks must carry the
         /// persistent database identity.
-        std::uint32_t get_trade_id();
+        TradeId get_trade_id();
 
         /// \brief Assigns a persistent trade ID to a request when it does not have one.
         /// \param request Trade request to initialize.
@@ -144,15 +186,6 @@ namespace optionx::storage {
         /// \return True when request.trade_id is positive after the call.
         bool assign_trade_uid(TradeRequest& request);
 
-        /// \brief Inserts or updates a trade record, allocating or reusing trade_id as needed.
-        /// \param record Full trade snapshot to store.
-        /// \return Write result with the normalized record.
-        ///
-        /// Match order is: explicit trade_id, unique_id index, broker identity,
-        /// then a newly reserved linear trade_id. The stored snapshot is not field-merged;
-        /// incoming data replaces the previous record.
-        TradeRecordDBWriteResult upsert(TradeRecord record);
-
         /// \brief Writes a record that already has a trade_id.
         /// \param record Full trade snapshot to store.
         /// \return Write result with the normalized record.
@@ -163,7 +196,7 @@ namespace optionx::storage {
         /// \brief Finds a record by its trade_id.
         /// \param trade_id Persistent linear trade ID.
         /// \return Read result with found=true when the record exists.
-        TradeRecordDBReadResult find_by_trade_id(std::uint32_t trade_id) const;
+        TradeRecordDBReadResult find_by_trade_id(TradeId trade_id) const;
 
         /// \brief Finds a record through the optional user unique_id index.
         /// \param unique_id Positive user-defined correlation ID copied from TradeRequest::unique_id.
@@ -172,6 +205,8 @@ namespace optionx::storage {
         /// TradeRecord::unique_id is not the database identity. Prefer find_by_trade_id(trade_id)
         /// for persistent trade lookup.
         TradeRecordDBReadResult find_by_uid(std::int64_t unique_id) const;
+
+        // Additional queries and compatibility helpers
 
         /// \brief Finds all records whose selected trade timestamp equals timestamp_ms.
         /// \param timestamp_ms Millisecond timestamp matched against open/place/send/close date.
@@ -184,14 +219,9 @@ namespace optionx::storage {
         /// \return List result sorted by selected timestamp and trade_id.
         TradeRecordDBListResult find_range(std::int64_t start_ms, std::int64_t stop_ms) const;
 
-        /// \brief Finds records matching an advanced query with filters, offset, limit, and status fixing.
-        /// \param query Query parameters including time range, field selection, filter, and pagination.
-        /// \return List result sorted according to query.ascending.
-        TradeRecordDBListResult find_records(const optionx::TradeRecordQuery& query) const;
-
         /// \brief Convenience overload returning only the record vector.
         /// \param query Query parameters.
-        /// \return Vector of matched records.
+        /// \return Matched rows; empty both on failure and on a successful empty selection.
         std::vector<optionx::TradeRecord> find_records_vector(const optionx::TradeRecordQuery& query) const;
 
         /// \brief Finds all records for the current calendar day (local time).
@@ -222,18 +252,7 @@ namespace optionx::storage {
         /// \return List result for that calendar day.
         TradeRecordDBListResult find_day(std::int64_t day_start_ms, std::int64_t time_zone_sec = 0) const;
 
-        /// \brief Erases a record by trade_id and removes its UID index entry when present.
-        /// \param trade_id Persistent linear trade ID.
-        /// \return Operation status.
-        TradeRecordDBStatus erase_by_trade_id(std::uint32_t trade_id);
-
-        /// \brief Clears records, indices and meta table, then re-initializes meta.
-        /// \return Operation status; on success the next generated trade ID starts from 1 again.
-        TradeRecordDBStatus clear();
-
-        /// \brief Returns number of persisted trade records.
-        /// \return Record count, or 0 when the DB is closed or count fails.
-        std::size_t count() const;
+        // Buffered operations: SUCCESS means accepted, not committed. Inspect the callback result.
 
         /// \brief Enqueues an upsert operation.
         /// \param record Full trade snapshot to store.
@@ -251,7 +270,7 @@ namespace optionx::storage {
         /// \param trade_id Persistent linear trade ID.
         /// \param callback Optional callback delivered by process(), flush() or shutdown().
         /// \return SUCCESS when the command was accepted, QUEUE_CLOSED otherwise.
-        TradeRecordDBStatus enqueue_find_by_trade_id(std::uint32_t trade_id, read_callback_t callback = {});
+        TradeRecordDBStatus enqueue_find_by_trade_id(TradeId trade_id, read_callback_t callback = {});
 
         /// \brief Enqueues a find-by-UID operation.
         /// \param unique_id Positive user-defined correlation ID copied from TradeRequest::unique_id.
@@ -282,12 +301,27 @@ namespace optionx::storage {
         /// \param trade_id Persistent linear trade ID.
         /// \param callback Optional callback delivered by process(), flush() or shutdown().
         /// \return SUCCESS when the command was accepted, QUEUE_CLOSED otherwise.
-        TradeRecordDBStatus enqueue_erase_by_trade_id(std::uint32_t trade_id, status_callback_t callback = {});
+        TradeRecordDBStatus enqueue_erase_by_trade_id(TradeId trade_id, status_callback_t callback = {});
 
         /// \brief Enqueues a clear operation.
         /// \param callback Optional callback delivered by process(), flush() or shutdown().
         /// \return SUCCESS when the command was accepted, QUEUE_CLOSED otherwise.
         TradeRecordDBStatus enqueue_clear(status_callback_t callback = {});
+
+        // Maintenance and worker lifecycle
+
+        /// \brief Erases a record by trade_id and removes its UID index entry when present.
+        /// \param trade_id Persistent linear trade ID.
+        /// \return Operation status.
+        TradeRecordDBStatus erase_by_trade_id(TradeId trade_id);
+
+        /// \brief Clears records and indices without recycling reserved IDs.
+        /// \return Operation status. Reservations and exhaustion survive clear().
+        TradeRecordDBStatus clear();
+
+        /// \brief Returns number of persisted trade records.
+        /// \return Record count, or 0 when the DB is closed or count fails.
+        std::size_t count() const;
 
         /// \brief Starts internal worker thread. Callbacks are still delivered only by process() or flush().
         /// \return True when the worker was started.
@@ -316,6 +350,7 @@ namespace optionx::storage {
         void shutdown();
 
     private:
+        friend class HistoryMigration;
         using records_table_t = mdbxc::KeyValueTable<std::uint64_t, TradeRecord>;
         using uid_index_table_t = mdbxc::KeyValueTable<std::int64_t, std::uint64_t>;
         using trade_id_index_table_t = mdbxc::KeyValueTable<std::uint64_t, std::uint64_t>;
@@ -353,28 +388,25 @@ namespace optionx::storage {
         bool is_open_no_lock() const noexcept;
         void init_meta_no_lock(MDBX_txn* txn);
         void update_last_update_no_lock(MDBX_txn* txn);
-        std::uint32_t reserve_trade_id_no_lock(MDBX_txn* txn);
-        void bump_next_trade_id_no_lock(std::uint32_t used_trade_id, MDBX_txn* txn);
+        TradeId reserve_trade_id_no_lock(MDBX_txn* txn);
+        void bump_next_trade_id_no_lock(TradeId used_trade_id, MDBX_txn* txn);
 
-        TradeRecordDBWriteResult write_no_lock(TradeRecord record);
-        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record);
-        TradeRecordDBReadResult find_by_trade_id_no_lock(std::uint32_t trade_id) const;
+        enum class WriteMode { UPSERT, REQUIRE_ID, HISTORY };
+        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record, WriteMode mode);
+        TradeRecordDBWriteResult upsert_in_transaction(
+            TradeRecord record, MDBX_txn* txn, WriteMode mode = WriteMode::UPSERT);
+        TradeRecordDBReadResult find_by_trade_id_no_lock(TradeId trade_id) const;
         TradeRecordDBReadResult find_by_uid_no_lock(std::int64_t unique_id) const;
-        TradeRecordDBListResult find_by_timestamp_no_lock(std::int64_t timestamp_ms) const;
-        TradeRecordDBListResult find_range_no_lock(std::int64_t start_ms, std::int64_t stop_ms) const;
-        TradeRecordDBListResult find_records_no_lock(const optionx::TradeRecordQuery& query) const;
-        TradeRecordDBListResult find_today_no_lock(
-            std::int64_t now_ms,
-            const optionx::TradeTimeZone& time_zone) const;
-        TradeRecordDBListResult find_day_no_lock(
-            std::int64_t day_start_ms,
-            const optionx::TradeTimeZone& time_zone) const;
-        TradeRecordDBStatus erase_by_trade_id_no_lock(std::uint32_t trade_id);
+        TradeRecordDBListResult find_records_no_lock(const TradeRecordQuery& query) const;
+        template<class Visit>
+        void visit_selected_no_lock(const TradeRecordSelection& selection, Visit&& visit) const;
+        TradeRecordDBStatus erase_by_trade_id_no_lock(TradeId trade_id);
         TradeRecordDBStatus clear_no_lock();
 
-        std::uint32_t find_broker_identity_key_no_lock(
+        bool resolve_broker_identity_no_lock(
             const TradeRecord& record,
-            MDBX_txn* txn) const;
+            TradeId& trade_id,
+            MDBX_txn* txn, WriteMode mode) const;
 
         bool worker_running() const;
         TradeRecordDBStatus enqueue_command(std::function<void()> command);

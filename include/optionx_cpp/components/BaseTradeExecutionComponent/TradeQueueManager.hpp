@@ -33,7 +33,7 @@ namespace optionx::components {
     public:
         using transaction_t = std::shared_ptr<events::TradeTransactionEvent>;
         using trade_result_callback_t = std::function<void(std::unique_ptr<TradeRequest>, std::unique_ptr<TradeResult>)>;
-        using trade_id_provider_t = std::function<std::uint32_t()>;
+        using trade_id_provider_t = std::function<TradeId()>;
 
         /// \brief Constructs a TradeQueueManager instance.
         /// \param bus Event bus for event-based communication.
@@ -259,6 +259,7 @@ namespace optionx::components {
         }
         if (request->trade_id == 0) {
             request->trade_id = utils::make_trade_id();
+            if (request->trade_id == 0) return false;
         }
         auto result = request->create_trade_result_unique();
         result->place_date = OPTIONX_TIMESTAMP_MS;
