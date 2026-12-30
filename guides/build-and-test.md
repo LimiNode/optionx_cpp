@@ -58,7 +58,18 @@ cmake --build build-submodule-consumer --target optionx_submodule_consumer
 
 This check verifies the intended `add_subdirectory(optionx_cpp)` flow where a
 consumer links only `optionx_cpp::optionx_cpp`; dependency include and link
-settings should come from the interface target.
+settings come from the interface target. On MSVC the target also propagates
+`/Zc:__cplusplus` to C++ sources. C++17 mode alone does not update the
+language macro used by mdbx-containers to select its optional-returning API.
+Do not set the flag manually in the test project: that would mask regressions.
+
+The fixture builds bundled dependencies by default. To reuse an existing
+dependency build, configure it with `-DOPTIONX_BUILD_DEPS=OFF` and an
+absolute `-DOPTIONX_DEPS_BUILD_DIR=/path/to/deps-build`. Match architecture,
+configuration and CRT. For the bundled static MSVC build in PowerShell,
+pass `'-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'`,
+build with `--config Debug`, then run `Debug/optionx_submodule_consumer.exe`
+under the consumer build directory.
 
 ## Tests
 

@@ -59,6 +59,21 @@ jobs:
           .\build-windows\Debug\lifecycle_stack_test.exe --gtest_brief=1
           .\build-windows\Debug\lifecycle_stack_example.exe
 
+      - name: Configure parent-project consumer with prebuilt dependencies
+        shell: pwsh
+        run: >
+          cmake -S tests/cmake/submodule_consumer -B build-submodule-consumer
+          -DOPTIONX_BUILD_DEPS=OFF
+          "-DOPTIONX_DEPS_BUILD_DIR=$PWD/build-windows"
+          '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+
+      - name: Build and run parent-project consumer
+        shell: pwsh
+        run: |
+          cmake --build build-submodule-consumer --config Debug --target optionx_submodule_consumer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-submodule-consumer\Debug\optionx_submodule_consumer.exe
+
       - name: Build simulator policy test
         run: cmake --build build-windows --config Debug --target simulator_policy_test
 
