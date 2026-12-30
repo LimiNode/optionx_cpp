@@ -18,6 +18,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -365,6 +366,136 @@ TEST(BridgeProtocolNamedPipeConfig, RoundTripsAndValidates) {
 
     restored.named_pipe.clear();
     EXPECT_FALSE(restored.validate().first);
+}
+
+TEST(BridgeProtocolServerBridge, ConfigureNotifiesOnceAfterCommitOrRejection) {
+    namespace proto = optionx::bridges::protocol_v1;
+    using Config = proto::BridgeProtocolServerConfig;
+    proto::BridgeProtocolServerBridge bridge;
+    std::vector<bool> results;
+    auto invalid = std::make_unique<Config>(test_config());
+    invalid->bridge_id = 0;
+    invalid->add_callback([&](bool ok, const std::string& reason) {
+        results.push_back(ok);
+        EXPECT_FALSE(reason.empty());
+        EXPECT_EQ(bridge.bound_http_port(), 0);
+    });
+    EXPECT_FALSE(bridge.configure(std::move(invalid)));
+    EXPECT_THROW(bridge.run(), std::invalid_argument);
+
+    auto first = std::make_unique<Config>(test_config());
+    first->add_callback([&](bool ok, const std::string&) {
+        results.push_back(ok);
+        if (ok) bridge.run();
+    });
+    ASSERT_TRUE(bridge.configure(std::move(first)));
+    const auto port = bridge.bound_http_port();
+    ASSERT_NE(port, 0);
+    ASSERT_NE(bridge.bound_websocket_port(), 0);
+    auto second = std::make_unique<Config>(test_config());
+    second->add_callback([&](bool ok, const std::string& reason) {
+        results.push_back(ok);
+        EXPECT_EQ(bridge.bound_http_port(), port);
+        EXPECT_FALSE(reason.empty());
+        bridge.shutdown();
+    });
+    EXPECT_FALSE(bridge.configure(std::move(second)));
+    EXPECT_EQ(results, (std::vector<bool>{false, true, false}));
+    EXPECT_EQ(bridge.bound_http_port(), 0);
+    auto next = std::make_unique<Config>(test_config());
+    next->enable_websocket = false;
+    next->add_callback([](bool, const std::string&) { throw std::runtime_error("host"); });
+    EXPECT_THROW(bridge.configure(std::move(next)), std::runtime_error);
+    bridge.run();
+    EXPECT_NE(bridge.bound_http_port(), 0);
+    EXPECT_EQ(bridge.bound_websocket_port(), 0);
+    bridge.shutdown();
+}
+
+TEST(BridgeProtocolServerBridge, ConcurrentConfigureDuringStartupCannotReplaceActiveConfig) {
+    namespace proto = optionx::bridges::protocol_v1;
+    using Config = proto::BridgeProtocolServerConfig;
+    std::promise<void> ready, resume;
+    auto barrier = resume.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    auto first = std::make_unique<Config>(test_config());
+    first->enable_websocket = false;
+    ASSERT_TRUE(bridge.configure(std::move(first)));
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.before_running = [&] {
+        ready.set_value();
+        barrier.wait_for(std::chrono::seconds(5));
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    auto run = std::async(std::launch::async, [&] { bridge.run(); });
+    ASSERT_EQ(ready.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    unsigned calls = 0;
+    auto second = std::make_unique<Config>(test_config());
+    second->add_callback([&](bool ok, const std::string&) {
+        ++calls;
+        EXPECT_FALSE(ok);
+        EXPECT_NE(bridge.bound_http_port(), 0);
+    });
+    EXPECT_FALSE(bridge.configure(std::move(second)));
+    resume.set_value();
+    run.get();
+    EXPECT_EQ(calls, 1u);
+    EXPECT_EQ(bridge.bound_websocket_port(), 0);
+    bridge.shutdown();
+}
+
+TEST(BridgeProtocolNamedPipeBridge, ConfigureNotifiesAfterCommitAndDoesNotWaitOnOwnStop) {
+#if defined(_WIN32)
+    namespace proto = optionx::bridges::protocol_v1;
+    using Config = proto::BridgeProtocolNamedPipeConfig;
+    std::promise<void> started, stopped, reentered;
+    std::atomic<unsigned> calls{0};
+    proto::BridgeProtocolNamedPipeBridge bridge;
+    auto invalid = std::make_unique<Config>(test_pipe_config());
+    invalid->named_pipe.clear();
+    invalid->add_callback([&](bool ok, const std::string&) {
+        ++calls;
+        EXPECT_FALSE(ok);
+        bridge.shutdown();
+    });
+    EXPECT_FALSE(bridge.configure(std::move(invalid)));
+    auto replacement = [&] {
+        auto config = std::make_unique<Config>(test_pipe_config());
+        config->add_callback([&](bool ok, const std::string& reason) {
+            ++calls;
+            EXPECT_FALSE(ok);
+            EXPECT_FALSE(reason.empty());
+            bridge.run();
+        });
+        return config;
+    };
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            started.set_value();
+            EXPECT_FALSE(bridge.configure(replacement()));
+            bridge.shutdown();
+            EXPECT_FALSE(bridge.configure(replacement()));
+            reentered.set_value();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            stopped.set_value();
+        }
+    };
+    auto first = std::make_unique<Config>(test_pipe_config());
+    first->add_callback([&](bool ok, const std::string&) {
+        ++calls;
+        EXPECT_TRUE(ok);
+        if (ok) bridge.run();
+    });
+    ASSERT_TRUE(bridge.configure(std::move(first)));
+    ASSERT_EQ(started.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    ASSERT_EQ(reentered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    ASSERT_EQ(stopped.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(calls.load(), 4u);
+    bridge.shutdown();
+    ASSERT_TRUE(bridge.configure(std::make_unique<Config>(test_pipe_config())));
+#else
+    GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
+#endif
 }
 
 TEST(BridgeProtocolServerBridge, AcceptsHttpJsonRpcCommands) {
@@ -744,6 +875,72 @@ TEST(BridgeProtocolNamedPipeBridge, HandlesFramesLargerThanTransportBuffer) {
 
     client.close();
     bridge.shutdown();
+#else
+    GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
+#endif
+}
+
+TEST(BridgeProtocolNamedPipeBridge, ExternalShutdownWaitsForFinalStatusCallback) {
+#if defined(_WIN32)
+    namespace proto = optionx::bridges::protocol_v1;
+    std::promise<void> entered, release, owner, other;
+    auto gate = release.get_future();
+    proto::BridgeProtocolNamedPipeBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolNamedPipeConfig>(
+        test_pipe_config())));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            bridge.shutdown();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            bridge.shutdown(); // The finalizer cannot wait for itself.
+            entered.set_value();
+            gate.wait_for(std::chrono::seconds(5));
+        }
+    };
+    bridge.run();
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto stopped = std::async(std::launch::async, [&] {
+        owner.set_value();
+        bridge.shutdown();
+    });
+    auto concurrent = std::async(std::launch::async, [&] {
+        other.set_value();
+        bridge.shutdown();
+    });
+    EXPECT_EQ(owner.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(other.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(stopped.wait_for(std::chrono::milliseconds(80)), std::future_status::timeout);
+    EXPECT_EQ(concurrent.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    release.set_value();
+    stopped.get();
+    concurrent.get();
+#else
+    GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
+#endif
+}
+
+TEST(BridgeProtocolNamedPipeBridge, StoppedListenerCanRestartAndStopTheNextGeneration) {
+#if defined(_WIN32)
+    namespace proto = optionx::bridges::protocol_v1;
+    std::promise<void> finished;
+    std::atomic<int> starts{0}, stops{0};
+    proto::BridgeProtocolNamedPipeBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolNamedPipeConfig>(
+        test_pipe_config())));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            ++starts;
+            bridge.shutdown();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            if (++stops == 1) bridge.run();
+            else finished.set_value();
+        }
+    };
+    bridge.run();
+    ASSERT_EQ(finished.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    bridge.shutdown();
+    EXPECT_EQ(starts.load(), 2);
+    EXPECT_EQ(stops.load(), 2);
 #else
     GTEST_SKIP() << "Bridge Protocol v1 named-pipe transport is Windows-only.";
 #endif
@@ -3201,92 +3398,67 @@ TEST(BridgeProtocolServerBridge, ShutdownInitiatedByHttpWorkerDoesNotDeadlock) {
     bridge.shutdown();
 }
 
-#if !defined(_WIN32)
 TEST(BridgeProtocolServerBridge, NewHttpCallbackCannotEnterWhilePendingShutdownDrains) {
     namespace proto = optionx::bridges::protocol_v1;
 
     auto config = test_config();
     config.enable_websocket = false;
 
+    std::promise<void> shutdown_requested;
+    std::promise<void> release;
+    auto released = release.get_future();
+    std::atomic<int> signal_callbacks{0};
     proto::BridgeProtocolServerBridge bridge;
     ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
-
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool first_callback_entered = false;
-    bool release_first_callback = false;
-    std::atomic<int> signal_callbacks{0};
     bridge.on_signal_id() = []() { return optionx::SignalId{94}; };
     bridge.on_trade_signal() = [&](std::unique_ptr<optionx::TradeSignal>) {
         const auto count = ++signal_callbacks;
         if (count != 1) {
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            first_callback_entered = true;
-        }
-        cv.notify_all();
+        // Callback entry alone does not close admission to the next request.
         bridge.shutdown();
-        std::unique_lock<std::mutex> lock(mutex);
-        cv.wait_for(lock, std::chrono::seconds(5), [&release_first_callback]() {
-            return release_first_callback;
-        });
+        shutdown_requested.set_value();
+        released.wait_for(std::chrono::seconds(5));
     };
 
     bridge.run();
     ASSERT_TRUE(wait_for_http_port(bridge));
 
-    nlohmann::json first_response;
-    std::thread first_request([&]() {
-        first_response = post_json(
+    auto first = std::async(std::launch::async, [&]() {
+        return post_json(
             config,
             bridge.bound_http_port(),
-            trade_command("trade-pending-shutdown-a", "idem-pending-shutdown-a"));
+            trade_command("trade-pending-shutdown-a", "idem-pending-shutdown-a"),
+            8);
     });
 
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(5), [&first_callback_entered]() {
-            return first_callback_entered;
-        }));
+    if (shutdown_requested.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        release.set_value();
+        first.get();
+        FAIL() << "Timed out waiting for the shutdown request";
     }
 
-    nlohmann::json rejected;
-    std::atomic<bool> second_done{false};
-    std::atomic<bool> second_failed{false};
-    std::thread second_request([&]() {
+    auto second = std::async(std::launch::async, [&]() -> nlohmann::json {
         try {
-            rejected = post_json(
+            return post_json(
                 config,
                 bridge.bound_http_port(),
                 trade_command("trade-pending-shutdown-b", "idem-pending-shutdown-b"),
                 1);
-        } catch (...) {
-            second_failed.store(true);
+        } catch (const std::system_error&) {
+            return nullptr; // The transport can close instead of sending a rejection.
         }
-        second_done.store(true);
     });
 
-    for (int i = 0; i < 20 && !second_done.load(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    second.wait_for(std::chrono::milliseconds(200));
     EXPECT_EQ(signal_callbacks.load(), 1);
-    if (second_done.load() && !second_failed.load()) {
+    release.set_value();
+    const auto first_response = first.get();
+    const auto rejected = second.get();
+    if (!rejected.is_null()) {
+        ASSERT_TRUE(rejected.contains("error")) << rejected.dump();
         EXPECT_EQ(rejected.at("error").at("data").at("code").get<std::string>(), "server_stopping");
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        release_first_callback = true;
-    }
-    cv.notify_all();
-
-    if (first_request.joinable()) {
-        first_request.join();
-    }
-    if (second_request.joinable()) {
-        second_request.join();
     }
 
     EXPECT_EQ(first_response.at("result").at("status").get<std::string>(), "accepted");
@@ -3296,7 +3468,54 @@ TEST(BridgeProtocolServerBridge, NewHttpCallbackCannotEnterWhilePendingShutdownD
     ASSERT_TRUE(wait_for_http_port(bridge));
     bridge.shutdown();
 }
-#endif
+
+namespace {
+void stop_before_transport_start(bool use_http, bool fail_start) {
+    namespace proto = optionx::bridges::protocol_v1;
+    using namespace std::chrono_literals;
+    auto config = test_config();
+    config.enable_http = use_http;
+    config.enable_websocket = !use_http;
+    std::promise<void> entered, release;
+    auto released = release.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.before_transport_start = [&] {
+        entered.set_value();
+        if (released.wait_for(5s) != std::future_status::ready || fail_start)
+            throw std::runtime_error("controlled startup failure");
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    auto running = std::async(std::launch::async, [&] { bridge.run(); });
+    ASSERT_EQ(entered.get_future().wait_for(5s), std::future_status::ready);
+    auto stopping = std::async(std::launch::async, [&] { bridge.shutdown(); });
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!bridge.stopping_for_test() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_TRUE(bridge.stopping_for_test());
+    EXPECT_EQ(stopping.wait_for(10ms), std::future_status::timeout);
+    release.set_value();
+    running.get();
+    stopping.get();
+    EXPECT_EQ(bridge.bound_http_port(), 0);
+    EXPECT_EQ(bridge.bound_websocket_port(), 0);
+    bridge.set_test_hooks({});
+    bridge.run();
+    EXPECT_NE(use_http ? bridge.bound_http_port() : bridge.bound_websocket_port(), 0);
+    bridge.shutdown();
+}
+} // namespace
+
+TEST(BridgeProtocolServerBridge, ShutdownBeforeHttpWorkerStartJoinsAndRestarts) {
+    stop_before_transport_start(true, false);
+    stop_before_transport_start(true, true);
+}
+
+TEST(BridgeProtocolServerBridge, ShutdownBeforeWebsocketWorkerStartJoinsAndRestarts) {
+    stop_before_transport_start(false, false);
+    stop_before_transport_start(false, true);
+}
 
 TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) {
     namespace proto = optionx::bridges::protocol_v1;
@@ -3308,23 +3527,13 @@ TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) 
         proto::BridgeProtocolServerBridge bridge;
         ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
 
-        std::atomic<bool> run_entered{false};
-        std::thread run_thread([&]() {
-            run_entered.store(true);
-            bridge.run();
-        });
-        for (int i = 0; i < 50 && !run_entered.load(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-
+        auto running = std::async(std::launch::async, [&] { bridge.run(); });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!bridge.lifecycle_generation_for_test() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_NE(bridge.lifecycle_generation_for_test(), 0u);
         bridge.shutdown();
-        if (run_thread.joinable()) {
-            run_thread.join();
-        }
-        for (int i = 0; i < 50 && bridge.bound_http_port() != 0; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        running.get();
         EXPECT_EQ(bridge.bound_http_port(), 0);
 
         bridge.run();
