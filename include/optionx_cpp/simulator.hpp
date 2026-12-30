@@ -8,6 +8,7 @@
 #include "simulator_policy.hpp"
 #include "data/IEndpointConfig.hpp"
 #include "data/IPlatformConfig.hpp"
+#include "platforms/SimulatorPlatform/SimulatorQuoteFixture.hpp"
 #include "platforms/SimulatorPlatform/SimulatorCore.hpp"
 #include "platforms/SimulatorPlatform/Config.hpp"
 

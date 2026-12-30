@@ -10,144 +10,7 @@
 #include <memory>
 #include <stdexcept>
 
-namespace optionx::platforms {
-
-    enum class SimulatorPriceSide { BID, ASK, MID, REFERENCE };
-
-    /// \brief Immutable fixture input: positive fixed-scale prices, Unix UTC milliseconds.
-    struct SimulatorTick {
-        std::string symbol;
-        std::int64_t timestamp_ms = 0;
-        std::int64_t price_units = 0;
-        std::size_t observation_id = 0; ///< Fixture order or explicit replay identity; zero allocates locally.
-        std::int64_t received_ms = 0; ///< Simulator owner observation time; fixtures use zero.
-        std::uint64_t provider_key = 0;
-        std::uint64_t provider_instance = 0;
-        std::uint64_t source_generation = 0;
-        std::uint64_t provider_received_ms = 0; ///< Provider metadata, not the decision clock.
-        std::uint32_t price_decimals = 0;
-        SimulatorPriceSide price_side = SimulatorPriceSide::REFERENCE;
-        std::string source_key;
-        std::string subscription_identity;
-        std::uint64_t ready_epoch = 0;
-        std::string provider_symbol;
-        std::string compatibility_profile;
-        std::uint32_t selection_policy_version = 0;
-        std::string selection_policy;
-        std::vector<std::string> source_plan;
-        std::vector<std::uint32_t> source_priorities;
-        std::vector<std::string> rejected_sources; ///< Ordered source key + named failure reason.
-    };
-
-    /// \brief Economic price time and owner receive cutoff are deliberately independent.
-    struct SimulatorQuoteRequest {
-        std::string symbol;
-        std::int64_t price_time_ms = 0;
-        std::int64_t receive_cutoff_ms = 0;
-        std::optional<SimulatorTick> opening_quote;
-    };
-
-    /// \class SimulatorQuoteFixture
-    /// \brief Owning indexed fixture; equal timestamps use the last input observation.
-    class SimulatorQuoteFixture {
-    public:
-        explicit SimulatorQuoteFixture(std::vector<SimulatorTick> ticks,
-                                       std::size_t maximum_ticks = 100000) : m_ticks(std::move(ticks)) {
-            if (maximum_ticks == 0 || maximum_ticks > 1000000 || m_ticks.size() > maximum_ticks)
-                throw std::invalid_argument("simulator fixture capacity");
-            for (std::size_t i = 0; i < m_ticks.size(); ++i) {
-                auto& tick = m_ticks[i];
-                if (tick.symbol.empty() || tick.symbol.size() > 64 ||
-                    tick.timestamp_ms < 0 || tick.price_units <= 0)
-                    throw std::invalid_argument("simulator fixture tick");
-                tick.observation_id = i + 1;
-            }
-            std::stable_sort(m_ticks.begin(), m_ticks.end(), [](const auto& a, const auto& b) {
-                return std::tie(a.symbol, a.timestamp_ms) < std::tie(b.symbol, b.timestamp_ms);
-            });
-        }
-
-        /// \brief Latest observation <= event; freshness is checked by the execution owner.
-        std::optional<SimulatorTick> latest(const std::string& symbol, std::int64_t event_ms) const {
-            auto it = std::upper_bound(m_ticks.begin(), m_ticks.end(),
-                std::make_pair(symbol, event_ms), [](const auto& key, const SimulatorTick& tick) {
-                    return std::tie(key.first, key.second) < std::tie(tick.symbol, tick.timestamp_ms);
-                });
-            if (it == m_ticks.begin() || (--it)->symbol != symbol) return std::nullopt;
-            return *it;
-        }
-
-    private:
-        std::vector<SimulatorTick> m_ticks;
-    };
-
-    /// \brief All balances/stakes are integer units of 10^-money_decimals account currency.
-    struct SimulatorAccountConfig {
-        std::string account_id;
-        CurrencyType currency = CurrencyType::USD;
-        std::uint32_t money_decimals = 2;
-        std::int64_t initial_balance_minor = 0;
-    };
-
-    /// \brief Explicit timing/freshness and lifetime record budget; no eviction or auto-retry.
-    struct SimulatorExecutionConfig {
-        std::int64_t open_delay_ms = 0;
-        std::int64_t response_delay_ms = 0;
-        std::int64_t max_quote_age_ms = 0;
-        std::size_t max_records = 4096;
-        std::int64_t bounded_wait_ms = 0; ///< Collect expiry evidence until this finite offset.
-    };
-
-    /// \brief Queue acceptance does not imply admission, reservation or opening.
-    struct SimulatorOrder {
-        std::string symbol;
-        OrderType direction = OrderType::UNKNOWN;
-        std::int64_t stake_minor = 0;
-        std::uint32_t duration_seconds = 0;
-    };
-
-    /// \brief Core-only lifecycle facts; UNRESOLVED still owns an opened active slot.
-    enum class SimulatorTradePhase { QUEUED, PENDING, OPEN, UNRESOLVED, SETTLED, FAILED_OPEN, CANCELED };
-    /// \brief Why no eligible execution quote or economic result could be established.
-    enum class SimulatorUnresolvedReason { NONE, MISSING_QUOTE, STALE_QUOTE, SHUTDOWN, INCOMPATIBLE_SOURCE };
-
-    /// \brief Read-only copy of account projections; unresolved trades remain open exposure.
-    struct SimulatorAccountSnapshot {
-        SimulatorAccountConfig config;
-        std::int64_t balance_minor = 0;
-        std::int64_t available_minor = 0;
-        std::int64_t reserved_minor = 0;
-        std::int64_t exposure_minor = 0;
-        std::size_t pending_trades = 0;
-        std::size_t open_trades = 0;
-    };
-
-    /// \brief Integer result/query DTO. A virtual ID is never a real broker identity.
-    struct SimulatorTrade {
-        std::uint64_t command_id = 0;
-        std::string virtual_trade_id; ///< Empty until reservation succeeds.
-        std::string account_id;
-        CurrencyType currency = CurrencyType::UNKNOWN;
-        SimulatorOrder order;
-        SimulatorTradePhase phase = SimulatorTradePhase::QUEUED;
-        TradeState outcome = TradeState::UNKNOWN;
-        TradeErrorCode error = TradeErrorCode::SUCCESS;
-        SimulatorUnresolvedReason unresolved_reason = SimulatorUnresolvedReason::NONE;
-        std::int64_t received_ms = 0;
-        std::optional<std::int64_t> admitted_ms;
-        std::optional<std::int64_t> open_ms;
-        std::optional<std::int64_t> expiry_ms;
-        std::optional<std::int64_t> settlement_ms;
-        std::optional<std::int64_t> callback_ms;
-        std::uint32_t policy_version = 0;
-        std::optional<std::int64_t> payout_ppm;
-        std::vector<std::string> applied_rule_ids;
-        std::optional<SimulatorTick> open_quote;
-        std::optional<SimulatorTick> close_quote;
-        std::optional<std::int64_t> net_profit_minor; ///< Authoritative net P&L, not total return.
-        std::optional<std::int64_t> wait_deadline_ms;
-        std::optional<std::int64_t> finalization_ms;
-    };
+namespace optionx::platforms::simulator {
 
     /// \class SimulatorCore
     /// \brief Manual-clock single-owner scenario, separate from the future SIM-4 facade.
@@ -533,6 +396,12 @@ namespace optionx::platforms {
         bool m_shutdown_requested = false;
         bool m_stopped = false;
     };
+
+} // namespace optionx::platforms::simulator
+
+namespace optionx::platforms {
+
+    using simulator::SimulatorCore;
 
 } // namespace optionx::platforms
 

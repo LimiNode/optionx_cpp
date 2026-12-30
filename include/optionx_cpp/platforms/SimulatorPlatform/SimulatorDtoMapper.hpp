@@ -3,16 +3,9 @@
 #define OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_DTO_MAPPER_HPP_INCLUDED
 
 /// \file SimulatorDtoMapper.hpp
-/// \brief Pure SIM-4A boundary prototype; never mutates the core ledger or dispatches callbacks.
+/// \brief Pure SIM-4A boundary; no platform runtime or callback ownership.
 
-namespace optionx::platforms {
-
-/// \brief Host-assigned persistent identities; a new scenario requires a new run ID.
-struct SimulatorIdentityScope {
-    std::string instance_id;
-    std::int64_t account_id = 0;
-    std::string run_id;
-};
+namespace optionx::platforms::simulator {
 
 /// \class SimulatorDtoMapper
 /// \brief Checked native-money and identity projection through the existing trading DTOs.
@@ -191,5 +184,13 @@ private:
             normalized->duration_seconds == trade.order.duration_seconds;
     }
 };
+
+} // namespace optionx::platforms::simulator
+
+namespace optionx::platforms {
+
+    using simulator::SimulatorDtoMapper;
+
 } // namespace optionx::platforms
+
 #endif // OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_DTO_MAPPER_HPP_INCLUDED

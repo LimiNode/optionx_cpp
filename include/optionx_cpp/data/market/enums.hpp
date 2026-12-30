@@ -31,7 +31,8 @@ namespace optionx {
         BID,         ///< Bid price.
         ASK,         ///< Ask price.
         MID,         ///< Bid/ask midpoint.
-        LAST         ///< Last traded price.
+        LAST,        ///< Last traded price.
+        REFERENCE    ///< Provider reference price, never a fallback for LAST.
     };
 
     /// \enum MarketDataUpdateSource
@@ -53,6 +54,8 @@ namespace optionx {
             return "MID";
         case MarketPriceType::LAST:
             return "LAST";
+        case MarketPriceType::REFERENCE:
+            return "REFERENCE";
         case MarketPriceType::UNKNOWN:
         default:
             return "UNKNOWN";

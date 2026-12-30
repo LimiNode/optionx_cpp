@@ -1,21 +1,13 @@
 #pragma once
 #ifndef OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_MARKET_DATA_BINDING_HPP_INCLUDED
 #define OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_MARKET_DATA_BINDING_HPP_INCLUDED
+
 /// \file SimulatorMarketDataBinding.hpp
-/// \brief Scoped existing-Router subscription; host retains provider through Router cleanup.
+/// \brief Owner-scoped Router binding and readiness handling.
+
 #include <cmath>
 
-namespace optionx::platforms {
-struct SimulatorMarketDataConfig {
-    market_data::MarketDataProviderId provider_key;
-    std::string provider_symbol;
-    std::string simulator_symbol;
-    SimulatorPriceSide price_side = SimulatorPriceSide::REFERENCE;
-    std::uint32_t price_decimals = 5;
-    std::int64_t max_quote_age_ms = 0;
-    std::optional<std::uint32_t> source_priority; ///< Present only for an explicitly configured plan.
-    std::string compatibility_profile = "identity-v1";
-};
+namespace optionx::platforms::simulator {
 
 /// \class SimulatorMarketDataBinding
 /// \brief Single-owner scoped binding, not a new provider or subscription framework.
@@ -32,7 +24,7 @@ public:
         if (!m_provider || !m_book || !clock || !config.provider_key ||
             config.provider_symbol.empty() || config.provider_symbol.size() > 64 ||
             config.price_decimals > 8 || config.max_quote_age_ms < 0 ||
-            config.price_side < SimulatorPriceSide::BID || config.price_side > SimulatorPriceSide::REFERENCE ||
+            simulator_price_code(config.price_side) < 0 ||
             router.registered_provider_id(m_provider->provider_id()) != config.provider_key)
             throw std::invalid_argument("simulator market-data binding");
         const auto bound_at = clock();
@@ -118,15 +110,16 @@ private:
                 catch (...) { value->block(); }
             }
         }
-        static std::optional<std::int64_t> units(const Tick& tick, SimulatorPriceSide side, std::uint32_t decimals) {
+        static std::optional<std::int64_t> units(const Tick& tick, MarketPriceType side, std::uint32_t decimals) {
             double price = 0;
             switch (side) {
-            case SimulatorPriceSide::BID: price = tick.bid; break;
-            case SimulatorPriceSide::ASK: price = tick.ask; break;
-            case SimulatorPriceSide::REFERENCE: price = tick.reference; break;
-            case SimulatorPriceSide::MID:
+            case MarketPriceType::BID: price = tick.bid; break;
+            case MarketPriceType::ASK: price = tick.ask; break;
+            case MarketPriceType::REFERENCE: price = tick.reference; break;
+            case MarketPriceType::MID:
                 if (!std::isfinite(tick.bid) || !std::isfinite(tick.ask) || tick.bid <= 0 || tick.ask < tick.bid) return {};
                 price = tick.bid / 2 + tick.ask / 2; break;
+            default: return {};
             }
             if (!std::isfinite(price) || price <= 0) return {};
             std::int64_t scale = 1;
@@ -168,5 +161,13 @@ private:
     std::shared_ptr<Subscriber> m_subscriber;
     market_data::MarketDataRouterSubscription m_route;
 };
+
+} // namespace optionx::platforms::simulator
+
+namespace optionx::platforms {
+
+    using simulator::SimulatorMarketDataBinding;
+
 } // namespace optionx::platforms
+
 #endif // OPTIONX_HEADER_PLATFORMS_SIMULATOR_PLATFORM_SIMULATOR_MARKET_DATA_BINDING_HPP_INCLUDED
