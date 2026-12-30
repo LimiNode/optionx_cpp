@@ -148,9 +148,16 @@ namespace optionx::storage {
         /// \param record Full trade snapshot to store.
         /// \return Write result with the normalized record.
         ///
-        /// Match order is: explicit trade_id, unique_id index, broker identity,
-        /// then a newly reserved linear trade_id. The stored snapshot is not field-merged;
-        /// incoming data replaces the previous record.
+        /// Match order is: explicit trade_id, positive unique_id, scoped broker identity,
+        /// then a newly reserved linear trade_id. Positive UIDs are unique per physical
+        /// request in this DB; use signal_id for multiple legs. Conflicting correlations
+        /// or ambiguous broker matches return INVALID_ARGUMENT without committing.
+        /// An inferred update can fill gaps but must retain known identity evidence:
+        /// positive unique_id, unique_hash, signal_id, account_id, platform_type,
+        /// account_type, option_id, option_hash, symbol, currency, order_type and
+        /// option_type. Clearing known evidence also returns INVALID_ARGUMENT.
+        /// Use an explicit trade_id for intentional replacement after verifying ownership.
+        /// Each accepted snapshot replaces the previous record in full.
         TradeRecordDBWriteResult upsert(TradeRecord record);
 
         /// \brief Writes a record that already has a trade_id.
@@ -356,8 +363,8 @@ namespace optionx::storage {
         std::uint32_t reserve_trade_id_no_lock(MDBX_txn* txn);
         void bump_next_trade_id_no_lock(std::uint32_t used_trade_id, MDBX_txn* txn);
 
-        TradeRecordDBWriteResult write_no_lock(TradeRecord record);
-        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record);
+        TradeRecordDBWriteResult upsert_no_lock(TradeRecord record, bool require_id = false);
+        TradeRecordDBWriteResult upsert_in_transaction(TradeRecord record, MDBX_txn* txn);
         TradeRecordDBReadResult find_by_trade_id_no_lock(std::uint32_t trade_id) const;
         TradeRecordDBReadResult find_by_uid_no_lock(std::int64_t unique_id) const;
         TradeRecordDBListResult find_by_timestamp_no_lock(std::int64_t timestamp_ms) const;
@@ -372,8 +379,9 @@ namespace optionx::storage {
         TradeRecordDBStatus erase_by_trade_id_no_lock(std::uint32_t trade_id);
         TradeRecordDBStatus clear_no_lock();
 
-        std::uint32_t find_broker_identity_key_no_lock(
+        bool resolve_broker_identity_no_lock(
             const TradeRecord& record,
+            std::uint32_t& trade_id,
             MDBX_txn* txn) const;
 
         bool worker_running() const;

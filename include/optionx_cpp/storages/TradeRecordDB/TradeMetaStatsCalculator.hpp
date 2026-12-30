@@ -37,8 +37,7 @@ namespace optionx::storage {
 
             for (const auto& rec : records) {
                 if (!TradeRecordFilterMatcher::match_filter(rec, config.filter, config.time_zone)) continue;
-                if (!config.include_errors && optionx::is_error_trade_state(rec.trade_state)) continue;
-                if (!config.include_non_terminal && !optionx::is_terminal_trade_state(rec.trade_state)) continue;
+                if (!detail::selected_for_stats(rec, config)) continue;
 
                 platforms_set.insert(rec.platform_type);
                 accounts_set.insert(rec.account_type);
