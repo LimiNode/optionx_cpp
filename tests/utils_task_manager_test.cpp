@@ -1,9 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <chrono>
 #include <future>
-#include <thread>
 
 #include <optionx_cpp/utils.hpp>
 
@@ -44,39 +42,38 @@ TEST(TaskManagerTest, RejectsInvalidPeriodicPeriods) {
 }
 
 TEST(TaskManagerTest, RejectsQueueInsertionAfterShutdownBegins) {
+    using namespace std::chrono_literals;
+    std::promise<bool> in_drain;
+    auto draining = in_drain.get_future();
+    std::promise<void> release;
+    auto gate = release.get_future();
+    bool reused = false;
     optionx::utils::TaskManager manager;
-    std::atomic<bool> task_started{false};
-    std::atomic<bool> release_task{false};
 
-    ASSERT_TRUE(manager.add_single_task(
-        [&task_started, &release_task](std::shared_ptr<optionx::utils::Task>) {
-            task_started.store(true, std::memory_order_release);
-            while (!release_task.load(std::memory_order_acquire)) {
-                std::this_thread::yield();
-            }
-        }));
+    // A far-future task only runs now because shutdown is draining the queue.
+    ASSERT_TRUE(manager.add_delayed_task(3600000, [&](auto task) {
+        in_drain.set_value(task->is_shutdown());
+        EXPECT_EQ(gate.wait_for(10s), std::future_status::ready);
+    }));
     manager.run();
-
-    for (int i = 0; i < 1000 && !task_started.load(std::memory_order_acquire); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    ASSERT_TRUE(task_started.load(std::memory_order_acquire));
 
     auto shutdown_future = std::async(std::launch::async, [&manager]() {
         manager.shutdown();
     });
 
-    bool rejected = false;
-    for (int i = 0; i < 10000 && !rejected; ++i) {
-        rejected = !manager.add_single_task(
-            [](std::shared_ptr<optionx::utils::Task>) {});
-        if (!rejected) std::this_thread::yield();
+    const auto status = draining.wait_for(5s);
+    if (status == std::future_status::ready) {
+        EXPECT_TRUE(draining.get());
+        EXPECT_FALSE(manager.add_single_task([](auto) {}));
     }
-
-    release_task.store(true, std::memory_order_release);
-    ASSERT_EQ(shutdown_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    release.set_value();
     shutdown_future.get();
-    EXPECT_TRUE(rejected);
+    ASSERT_EQ(status, std::future_status::ready);
+    ASSERT_TRUE(manager.add_single_task([&reused](auto task) {
+        reused = !task->is_shutdown();
+    }));
+    manager.process();
+    EXPECT_TRUE(reused);
 }
 
 TEST(TaskTest, KeepsPreviousPeriodWhenSetPeriodIsInvalid) {
