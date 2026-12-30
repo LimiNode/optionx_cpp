@@ -31,6 +31,38 @@ request. Не коммить напрямую в `main`, если пользов
    git switch -c docs/api-contracts
    ```
 
+## Local Workspace Layout
+
+Resolve the primary checkout once before creating task directories. All local
+task output belongs underneath that checkout, including output produced while
+working in a linked worktree:
+
+| Directory | Purpose |
+|---|---|
+| `.worktrees/<task>/` | Linked Git worktrees |
+| `.build/<task>-<toolchain>/` | CMake build trees and prebuilt dependency bundles |
+| `.tmp/<task>/` | Scratch files, PR bodies, reports and temporary test data |
+| `.cache/<tool>/` | Reproducible downloads and caches |
+
+Do not create task-specific sibling directories next to the repository or
+nest these output directories inside each worktree. Use absolute paths when
+configuring a build from a different worktree. For example, from the primary
+checkout:
+
+```bash
+git worktree add .worktrees/my-task -b feat/my-task origin/main
+cmake -S .worktrees/my-task -B .build/my-task -DOPTIONX_BUILD_DEPS=ON
+```
+
+These directories are ignored, not disposable by definition. Before cleanup,
+check worktree status, unpushed commits and submodule changes; preserve authored
+files, local configuration and historical data. Retire completed worktrees with
+`git worktree remove`; relocate retained ones with `git worktree move` from the
+owning repository. Related repositories retain their original Git ownership.
+Check resolved paths and do not traverse junction or symlink targets when
+deleting trees. CMake caches contain absolute paths: keep reusable dependency
+artifacts, then configure a fresh build instead of moving a build cache.
+
 ## Branch Naming
 
 | Prefix | Когда использовать |
