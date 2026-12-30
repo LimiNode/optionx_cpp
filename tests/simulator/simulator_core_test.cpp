@@ -9,7 +9,7 @@ namespace {
 SimulatorPolicy policy() {
     SimulatorPolicy value;
     value.defaults.available = true;
-    value.defaults.payout_ppm = 750000;
+    value.defaults.payout = 0.75;
     value.defaults.min_stake_minor = 1;
     value.defaults.max_stake_minor = 10000;
     value.defaults.max_active_global = 10;
@@ -93,7 +93,7 @@ TEST(SimulatorCoreTest, OutcomesDirectionsAndAllRequestedDelayDurationCombinatio
 TEST(SimulatorCoreTest, LargeAdvanceUsesEventTimeForPolicyFreshnessPriceAndCallback) {
     auto value = policy();
     value.rules.push_back({"later", 1, {{}, {}, SimulatorTimeWindow{1, 2}, {}}, {}});
-    value.rules.back().overrides.payout_ppm = 500000;
+    value.rules.back().overrides.payout = 0.5;
     SimulatorCore core(account(), {150, 500, 0, 10}, snapshot(value),
         quotes({{"EURUSD", 150, 100}, {"EURUSD", 60150, 101}, {"EURUSD", 100000, 1}}));
     const auto id = *core.enqueue(order());
@@ -115,13 +115,13 @@ TEST(SimulatorCoreTest, ActualOpenFreezesNewPolicyAndNeverRepricesExistingTrade)
     core.process();
     auto value = policy();
     value.version = 2;
-    value.defaults.payout_ppm = 500000;
+    value.defaults.payout = 0.5;
     ASSERT_TRUE(core.set_policy(snapshot(value)));
     core.advance_to(150);
     EXPECT_EQ(core.query(id)->policy_version, 2u);
     EXPECT_EQ(core.query(id)->payout_ppm, 500000);
     value.version = 3;
-    value.defaults.payout_ppm = 900000;
+    value.defaults.payout = 0.9;
     core.set_policy(snapshot(value));
     core.advance_to(60150);
     EXPECT_EQ(core.query(id)->net_profit_minor, 500);
@@ -166,13 +166,13 @@ TEST(SimulatorCoreTest, PolicyUpdateRejectsSameOrOlderVersionWithoutChangingFutu
     const auto id = *core.enqueue(order());
     core.process();
     auto changed = policy();
-    changed.defaults.payout_ppm = 100000;
+    changed.defaults.payout = 0.1;
     EXPECT_FALSE(core.set_policy(snapshot(changed)));
     changed.version = 2;
-    changed.defaults.payout_ppm = 500000;
+    changed.defaults.payout = 0.5;
     EXPECT_TRUE(core.set_policy(snapshot(changed)));
     EXPECT_FALSE(core.set_policy(snapshot()));
-    changed.defaults.payout_ppm = 900000;
+    changed.defaults.payout = 0.9;
     EXPECT_FALSE(core.set_policy(snapshot(changed)));
     core.advance_to(60150);
     EXPECT_EQ(core.query(id)->policy_version, 2u);
@@ -188,7 +188,7 @@ TEST(SimulatorCoreTest, WindowAtOpenOverridesPayoutAndRecordsMatchingIdentity) {
     SimulatorRule rule;
     rule.id = "window";
     rule.selector.utc_window = SimulatorTimeWindow{1, 2};
-    rule.overrides.payout_ppm = 250000;
+    rule.overrides.payout = 0.25;
     value.rules.push_back(rule);
     SimulatorCore core(account(), {500, 0, 0, 10}, snapshot(value),
         quotes({{"EURUSD", 1400, 100}, {"EURUSD", 61400, 101}}), 900);
@@ -387,7 +387,7 @@ TEST(SimulatorCoreTest, MonetaryOverflowRejectsOpenAndReleasesReserve) {
     auto value = policy();
     const auto maximum = (std::numeric_limits<std::int64_t>::max)();
     value.defaults.max_stake_minor = maximum;
-    value.defaults.payout_ppm = maximum;
+    value.defaults.payout = 2.0;
     SimulatorCore core(account(maximum), {}, snapshot(value), quotes());
     const auto id = *core.enqueue(order(OrderType::BUY, maximum));
     core.process();

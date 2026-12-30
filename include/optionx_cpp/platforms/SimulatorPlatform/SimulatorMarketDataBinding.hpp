@@ -111,19 +111,40 @@ private:
             }
         }
         static std::optional<std::int64_t> units(const Tick& tick, MarketPriceType side, std::uint32_t decimals) {
+            std::int64_t scale = 1;
+            for (std::uint32_t i = 0; i < decimals; ++i) scale *= 10;
             double price = 0;
             switch (side) {
             case MarketPriceType::BID: price = tick.bid; break;
             case MarketPriceType::ASK: price = tick.ask; break;
             case MarketPriceType::REFERENCE: price = tick.reference; break;
-            case MarketPriceType::MID:
+            case MarketPriceType::MID: {
                 if (!std::isfinite(tick.bid) || !std::isfinite(tick.ask) || tick.bid <= 0 || tick.ask < tick.bid) return {};
-                price = tick.bid / 2 + tick.ask / 2; break;
+                // Quotes on the declared decimal grid can have the same midpoint
+                // but different floating-point sums. Round a positive half-tick up.
+                const auto factor = static_cast<double>(scale);
+                if (tick.ask < std::ldexp(1.0, 52) / factor) {
+                    // Scaling a grid price can land exactly half a unit above
+                    // its integer near the precision limit. Check both neighbors.
+                    const auto grid_units = [factor](double value) -> std::optional<std::int64_t> {
+                        const auto lower = std::floor(value * factor);
+                        if (lower / factor == value) return static_cast<std::int64_t>(lower);
+                        if ((lower + 1) / factor == value) return static_cast<std::int64_t>(lower + 1);
+                        return {};
+                    };
+                    const auto bid = grid_units(tick.bid);
+                    const auto ask = grid_units(tick.ask);
+                    if (bid && ask) {
+                        return *ask - (*ask - *bid) / 2;
+                    }
+                }
+                // Do not round individual legs of an off-grid quote.
+                price = tick.bid / 2 + tick.ask / 2;
+                break;
+            }
             default: return {};
             }
             if (!std::isfinite(price) || price <= 0) return {};
-            std::int64_t scale = 1;
-            for (std::uint32_t i = 0; i < decimals; ++i) scale *= 10;
             const auto rounded = std::round(price * static_cast<double>(scale));
             if (!std::isfinite(rounded) || rounded < 1 || rounded >= std::ldexp(1.0, 63)) return {};
             return utils::to_fixed_point(price, scale);

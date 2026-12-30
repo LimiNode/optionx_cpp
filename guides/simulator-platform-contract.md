@@ -21,11 +21,10 @@ separate review gate; SIM-4A does not implement it or change broker APIs.
   `place_trade`, result/history queries, and callback ownership. The former
   supplies `run(false)`, `process`, `shutdown`, `post_task`, connection events,
   account information, and trading-condition callbacks.
-- `BaseTradingPlatform::configure(unique_ptr<IEndpointConfig>)` currently
-  requires an `IAuthData` cast. A simulated account has no credentials. SIM-4
-  must provide a narrow compatible configuration route (for example, a
-  simulator-specific overload), without fake login/password fields or a
-  general change to existing broker configuration semantics.
+- `BaseTradingPlatform::configure(unique_ptr<IEndpointConfig>)` checks the
+  `IPlatformConfig` family. A future simulator overrides the protected
+  application hook for `simulator::Config`, not the auth path. Configuration
+  acceptance is not authentication.
 - `BaseMarketDataProvider` supplies ticks/status; `MarketDataRouter` owns
   provider subscriptions. The simulator consumes subscribed observations. It
   does not introduce `setCurrentPrice()` or own mutable provider internals.
@@ -40,21 +39,22 @@ separate review gate; SIM-4A does not implement it or change broker APIs.
 
 ## Configuration and ownership
 
-`SimulatorPlatformConfig` is a value configuration with schema version,
-account, execution, policy, and quote-source bindings. The names below are
-provisional. A serialized configuration stores provider *keys*, never C++
+`platforms::simulator::Config` contains identity, account, execution, policy,
+and quote-source settings. No runtime binding or persistent configuration
+codec is implied. A future serialized configuration stores provider *keys*, never C++
 pointers or credentials. At runtime the host binds those keys to
 `shared_ptr<BaseMarketDataProvider>` instances and the Router. Binding fails
 closed for a required but absent source. Providers remain externally owned;
 the platform releases subscriptions before its callback targets are destroyed.
 
-The account config contains a stable simulated account ID, `AccountType`,
-`CurrencyType`, initial balance in native monetary units, and the policy
-version. Currency describes the balance/stake, not the traded symbol: EURUSD
+The account config contains an account label, `CurrencyType`, precision
+and initial balance in native minor units. The mapper binds a DEMO account
+and the frozen policy owns its version. Currency describes the balance/stake,
+not the traded symbol: EURUSD
 is an instrument; USD is an account currency. Balance is never fabricated
-from a missing quote. Both manual and real-time clocks are supported. Manual
+from a missing quote. Only manual time is implemented. Manual
 time advances by explicit millisecond steps and requires no sleeping or worker
-thread. Real-time mode uses the platform lifecycle. A single owner loop
+thread. Future real-time mode would use the platform lifecycle. A single owner loop
 serializes admission, quote selection, open/settle events, account projections,
 and callbacks. Equal-time events have a stable sequence number.
 
@@ -227,26 +227,28 @@ Policy changes do not retroactively recalculate accepted trades.
 
 ## Public usage sketch and staged verification
 
-The following is illustrative C++17 API intent, **not yet compilable**:
+Configuration is available without a runtime facade. See the
+[executable C++17 example](../examples/simulator_api_contract_example.cpp).
 
 ```cpp
-SimulatorPlatformConfig config;
-config.account("paper-1", AccountType::DEMO, CurrencyType::USD, "1000.00");
-config.policy().symbol("EURUSD").payout("0.75").max_active(3);
-config.policy().symbol("GBPUSD").payout("0.80");
-config.policy().rule("close-window", 10)
-    .symbol("EURUSD").direction(OrderType::BUY)
-    .utc_window(17 * 3600 + 55 * 60, 18 * 3600 + 5 * 60)
-    .payout("0.50").max_stake("20.00");
-config.policy().expiry(60, 30000).exclude(120);
-config.execution().open_delay_ms(150).close_response_delay_ms(0);
-config.source("EURUSD", "offline-eurusd");
-
-auto platform = std::make_shared<SimulatorPlatform>();
-platform->configure(std::move(config));
-platform->bind_source("offline-eurusd", offline_provider, router);
-platform->run(false);
-platform->process();
+optionx::platforms::simulator::Config config;
+config.account.account_id = "paper-1";
+config.account.currency = optionx::CurrencyType::USD;
+config.account.money_decimals = 2;
+config.account.initial_balance_minor = 100000;
+config.policy.defaults.min_stake_minor = 100;
+config.policy.defaults.max_stake_minor = 10000;
+config.policy.symbols["EURUSD"].payout = 0.75;
+config.policy.symbols["EURUSD"].max_active_symbol = 3;
+config.policy.symbols["GBPUSD"].payout = 0.80;
+config.policy.excluded_expiries.insert(120);
+config.execution.open_delay_ms = 150;
+optionx::SimulatorMarketDataConfig source;
+source.provider_key = optionx::market_data::MarketDataProviderId{1};
+source.provider_symbol = "EURUSD.raw";
+source.simulator_symbol = "EURUSD";
+source.price_side = optionx::MarketPriceType::REFERENCE;
+config.sources.push_back(source); // settings only; no automatic subscription
 ```
 
 - SIM-1: pure policy DTOs, validation, deterministic per-field resolution,

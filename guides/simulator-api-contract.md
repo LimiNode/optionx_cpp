@@ -4,7 +4,7 @@ Status: Draft contract and executable DTO prototype. The public
 `SimulatorPlatform` runtime is **not implemented** by this PR. Independent
 review of this boundary precedes that implementation. The supported opt-in
 include is `<optionx_cpp/simulator_api.hpp>`; the existing pure
-`simulator.hpp` remains free of public DTO/Router/storage dependencies.
+`simulator.hpp` remains free of broker, Router runtime and storage dependencies.
 
 ## Existing API Audit
 
@@ -12,11 +12,11 @@ Paths below are relative to `include/optionx_cpp/`.
 
 | Existing contract | Reuse and implementation constraint |
 | --- | --- |
-| `platforms/common/BaseTradingPlatform.hpp` | Reuse lifecycle, EventBus, TaskManager, account/condition handlers and `post_task`. Its virtual `configure(unique_ptr<IEndpointConfig>)` casts to `IAuthData`; a simulator-specific override accepts only its value config, without fake credentials or changes to broker auth. |
-| `platforms/common/BaseTradingApi.hpp` | Reuse `place_trade`, `fetch_trade_result`, history and existing callback signatures. `true` means local admission, not opening. Override callback/ID-provider accessors with **instance-owned** slots: base fallbacks are function-static. |
-| `data/IEndpointConfig.hpp`, `data/account/IAuthData.hpp` | Future `SimulatorPlatformConfig` derives from `IEndpointConfig`, not `IAuthData`. Reject unrelated config; never send an AuthDataEvent for a virtual account. |
+| `platforms/common/BaseTradingPlatform.hpp` | Reuse lifecycle, EventBus, TaskManager, account/condition handlers and `post_task`. The common configure path accepts IPlatformConfig. Override the protected configure_platform hook for the offline type. |
+| `platforms/common/BaseTradingApi.hpp` | Reuse `place_trade`, `fetch_trade_result`, history and existing callback signatures. `true` means local admission, not opening. Base callback slots are instance-owned. |
+| `data/IEndpointConfig.hpp`, `data/account/IAuthData.hpp` | `platforms::simulator::Config` derives from `IPlatformConfig`, not `IAuthData`. Reject unrelated config; never send an AuthDataEvent for a virtual account. |
 | `utils/tasks/TaskManager.hpp` | Transport external commands to one owner; its wall-clock periodic tasks are not the simulation clock. No second scheduler/event bus. |
-| `data/trading.hpp` | Reuse signed `int64_t` account ID, `uint32_t` local trade ID, TradeRequest/TradeResult/TradeResultQuery and existing states. Do not change serialized types. |
+| `data/trading.hpp` | Reuse signed `int64_t` account ID, the current local trade ID type, TradeRequest/TradeResult/TradeResultQuery and existing states. Do not change serialized types. |
 | `data/account/BaseAccountInfoData.hpp` | Implement a read model over core snapshots, not another balance owner. Use existing AccountInfoRequest availability conventions; unsupported data must not fabricate a valid zero. |
 | `data/account/TradingConditionUpdate.hpp` | Publish existing condition updates resolved from the immutable policy at owner time. Payout is net profit/stake, not stake-plus-profit. |
 | `market_data.hpp`, `simulator_market_data.hpp` | Router retains provider/subscription ownership; reuse SimulatorMarketDataBinding and QuoteBook's owned ingress, provenance and generation checks. Do not expose mutable provider internals. |
@@ -29,20 +29,15 @@ BaseTradingPlatform or their existing callback contracts are included here.
 Proposed runtime declarations (design only, not supplied by this prototype):
 
 ```cpp
-struct SimulatorPlatformConfig final : IEndpointConfig {
-    SimulatorIdentityScope identity;
-    SimulatorAccountConfig account;
-    SimulatorExecutionConfig execution;
-    // Validated policy and external Router binding keys, not provider credentials.
-};
-class SimulatorPlatform final : public BaseTradingPlatform, public BaseTradingApi {
+class SimulatorPlatform final : public BaseTradingPlatform {
 public:
-    bool configure(std::unique_ptr<IEndpointConfig>) override;
     bool place_trade(std::unique_ptr<TradeRequest>) override;
     trade_result_callback_t& on_trade_result() override;
     trade_id_provider_t& on_trade_id() override;
     // Existing result/history/account roles and lifecycle remain the public surface.
     bool advance_to(std::int64_t owner_time_ms); // manual mode, owner thread only
+protected:
+    bool configure_platform(std::unique_ptr<IPlatformConfig>) override;
 };
 ```
 

@@ -17,6 +17,7 @@ namespace optionx::platforms::simulator {
             const auto status = policy.validate();
             if (error) *error = status;
             if (status != SimulatorPolicyError::NONE) return std::nullopt;
+            policy.compile_payouts();
             std::sort(policy.rules.begin(), policy.rules.end(),
                 [](const SimulatorRule& a, const SimulatorRule& b) {
                     return SimulatorPolicy::rule_less(&a, &b);
