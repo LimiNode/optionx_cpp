@@ -763,7 +763,10 @@ instructions to replace the first candidate. Prefer explicit `trade_id` for
 updates. The broker fallback requires matching account, platform and account
 type. An inferred match also rejects contradictory known request or trade
 fields (including two different positive UIDs, signal IDs or directions).
-A compatible update can supply a previously unknown UID. Use `find_records`
+A compatible update can supply a previously unknown UID. For sparse history
+use [reconcile_history](history-query.md#broker-history), not replacement.
+Broker IDs are optional. A SIM command number alone is not a run identity.
+Use `find_records`
 rather than the vector convenience function whenever
 the distinction between an empty selection and a read failure matters.
 
