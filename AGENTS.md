@@ -30,6 +30,8 @@
   binding, owner receive time, strict as-of quotes and unresolved exposure.
 - [Simulator multi-source contract](guides/simulator-market-data-multisource.md) -
   SIM-3C source priority, fallback, provenance, expiry evidence and offline runtime limits.
+- [Simulator API boundary](guides/simulator-api-contract.md) - SIM-4A identity,
+  native-money DTO prototype and future platform lifecycle review gate.
 - [Platform API guide](guides/platform-api-guide.md) - практический справочник
   по платформам, модулям, событиям, DTO, storage и bridge API.
 - [API and header contracts](guides/api-and-header-contracts.md) - публичный

@@ -9,6 +9,10 @@ SIM-2's implemented autonomous core and compiling usage are documented in
 [simulator-core.md](simulator-core.md). That bounded offline API is not the
 future platform facade or Router integration sketched below.
 
+[SIM-4A](simulator-api-contract.md) audits those existing APIs and provides an
+opt-in identity/DTO prototype plus compiling example. The runtime facade is a
+separate review gate; SIM-4A does not implement it or change broker APIs.
+
 ## Existing boundaries and compatibility
 
 - Use `PlatformType::SIMULATOR`; do not add another platform kind.

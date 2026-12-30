@@ -59,6 +59,10 @@
 - `simulator_market_data.hpp` owns the complete SIM-3 include closure: existing
   market-data aggregate, simulator core and scoped binding/quote-book leaves.
   Use this supported aggregate, not the internal SimulatorPlatform leaves.
+- `simulator_api.hpp` is the opt-in SIM-4A identity/DTO prototype aggregate.
+  It prepares existing trading DTOs and simulator core before the internal
+  mapper leaf. It is not the public SimulatorPlatform runtime. See the
+  [SIM-4A contract](simulator-api-contract.md); pure `simulator.hpp` is unchanged.
 - `trading_system.hpp` is the single public entry point for the complete
   trading-system domain. It includes the domain contracts, trading-specific
   MDBX storage, and execution recovery. Consumers that need only the pure

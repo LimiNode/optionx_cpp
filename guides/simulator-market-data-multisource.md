@@ -1,6 +1,7 @@
 # Simulator Market Data SIM-3C: Multi-Source Contract
 
-Status: reviewed contract (#207); first offline implementation is Draft for review.
+Status: reviewed contract (#207); first offline implementation merged in #208
+as `84b8b2de31de540b6dc7b6d926505882c743ab13`.
 This document extends the offline SIM-3A / SIM-3B contract. The implemented
 subset and remaining gates are listed below. No SIM-4,
 production scheduler, durable simulator history, broker adapter or Trading
@@ -285,7 +286,7 @@ current FX/account values.
 16. Late evidence cannot repaint a terminal result or notify twice.
 17. Exact script replay produces byte-equivalent provenance and outcomes.
 
-## First Implementation (Offline Draft)
+## First Implementation (Offline)
 
 Public include remains `<optionx_cpp/simulator_market_data.hpp>`. Existing
 single-source `bind(symbol, max_age)`, two-argument selectors and aggregate
