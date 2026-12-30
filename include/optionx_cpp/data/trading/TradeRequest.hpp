@@ -24,7 +24,7 @@ namespace optionx {
         std::int32_t assumed_source_step = -1; ///< Expected source step; -1 means no assumption.
 
         // Identifiers
-        std::uint32_t trade_id = 0; ///< Persistent trade record ID propagated into TradeResult::trade_id.
+        TradeId trade_id = 0; ///< Persistent trade record ID propagated into TradeResult::trade_id.
         SignalId signal_id = 0;    ///< Persistent signal ID; 0 means the request is not attached to a signal.
         BridgeId bridge_id = 0;    ///< Source bridge ID; 0 means the request did not come from a bridge.
         int64_t unique_id   = 0;    ///< Unique identifier of the trade request.
@@ -128,8 +128,8 @@ namespace optionx {
         virtual ~TradeRequest() = default;
 
         /// \brief Defines the JSON serialization format for `TradeRequest`.
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE(
-            TradeRequest,
+        OPTIONX_DEFINE_TRADE_ID_JSON(
+            TradeRequest, validate_scalar,
             symbol,
             signal_name,
             user_data,

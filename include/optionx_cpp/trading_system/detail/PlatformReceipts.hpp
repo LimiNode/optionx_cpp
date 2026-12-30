@@ -641,7 +641,7 @@ inline StorageResult ExecutionRecoveryManager::request_known_result(
                 claim.value->payload.at("operation_id") != operation.operation_id) {
                 return {StorageResultKind::CONFLICT, "broker identity is not owned by this binding"};
             }
-            query.trade_id = static_cast<std::uint32_t>(operation.trade_id);
+            query.trade_id = operation.trade_id;
             seed = binding.request().create_trade_result_unique();
             seed->platform_type = PlatformType::INTRADE_BAR;
             seed->option_id = query.option_id;

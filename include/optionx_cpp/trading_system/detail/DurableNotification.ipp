@@ -81,7 +81,7 @@ inline void canonical_payload_reference(const TradingSystemStorage& storage,
         const auto& settlement = payload.at("settlement");
         const auto& physical = payload.at("physical_trade");
         const auto settlement_id = settlement.at("settlement").at("settlement_id").get<std::uint64_t>();
-        const auto trade_id = physical.at("trade_id").get<std::uint64_t>();
+        const auto trade_id = trade_id_detail::read(physical.at("trade_id"));
         const auto canonical_settlement = transaction
             ? storage.settlement(settlement_id, *transaction) : storage.settlement(settlement_id);
         const auto canonical_trade = transaction

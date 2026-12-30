@@ -705,7 +705,7 @@ TEST(MetaTraderFileProtocol, BuildsBalanceAndTradeUpdateNotifications) {
     EXPECT_EQ(parsed_state.at("connection").get<std::string>(), "connected");
 
     optionx::TradeRequest request;
-    request.trade_id = 77;
+    request.trade_id = 18446744073709551615ULL;
     request.signal_id = 12;
     request.bridge_id = 4;
     request.account_id = 3;
@@ -720,7 +720,7 @@ TEST(MetaTraderFileProtocol, BuildsBalanceAndTradeUpdateNotifications) {
     request.duration = 60;
 
     optionx::TradeResult result;
-    result.trade_id = 77;
+    result.trade_id = request.trade_id;
     result.option_id = 123456;
     result.option_hash = "broker-77";
     result.amount = 1.0;
@@ -743,13 +743,13 @@ TEST(MetaTraderFileProtocol, BuildsBalanceAndTradeUpdateNotifications) {
         result);
 
     EXPECT_EQ(trade_event.at("method").get<std::string>(), "trade.updated");
-    EXPECT_EQ(trade_event.at("params").at("subject").at("trade_id").get<std::string>(), "77");
+    EXPECT_EQ(trade_event.at("params").at("subject").at("trade_id").get<std::string>(), "18446744073709551615");
     EXPECT_EQ(trade_event.at("params").at("subject").at("signal_id").get<std::string>(), "12");
 
     const auto& trade = trade_event.at("params").at("payload").at("trade");
     EXPECT_FALSE(trade_event.at("params").at("payload").contains("trade_result"));
     EXPECT_FALSE(trade.contains("trade_state"));
-    EXPECT_EQ(trade.at("trade_id").get<std::string>(), "77");
+    EXPECT_EQ(trade.at("trade_id").get<std::string>(), "18446744073709551615");
     EXPECT_EQ(trade.at("broker_option_id").get<std::string>(), "123456");
     EXPECT_EQ(trade.at("broker_option_hash").get<std::string>(), "broker-77");
     EXPECT_EQ(trade.at("account_id").get<std::string>(), "3");
