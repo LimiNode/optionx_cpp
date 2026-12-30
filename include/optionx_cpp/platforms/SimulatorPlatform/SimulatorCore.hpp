@@ -13,7 +13,7 @@
 namespace optionx::platforms::simulator {
 
     /// \class SimulatorCore
-    /// \brief Manual-clock single-owner scenario, separate from the future SIM-4 facade.
+    /// \brief Manual-clock single-owner scenario, independent of the platform facade.
     /// All calls are owner-thread confined. Callbacks may enqueue/query/update policy;
     /// recursive process/advance is rejected. The owner must outlive callback execution.
     class SimulatorCore {
@@ -39,12 +39,14 @@ namespace optionx::platforms::simulator {
         /// \brief Settlement selects the opening source at expiry with an explicit receive cutoff.
         SimulatorCore(SimulatorAccountConfig account, SimulatorExecutionConfig execution,
                       SimulatorPolicySnapshot policy, asof_selector_t quotes,
-                      std::int64_t start_ms = 0)
+                      std::int64_t start_ms = 0,
+                      std::int64_t balance_limit = (std::numeric_limits<std::int64_t>::max)())
             : m_execution(execution), m_policy(std::move(policy)), m_quotes(std::move(quotes)),
-              m_now(start_ms) {
+              m_now(start_ms), m_balance_limit(balance_limit) {
             if (account.account_id.empty() || account.account_id.size() > 64 ||
                 account.currency < CurrencyType::USD || account.currency > CurrencyType::KZT ||
                 account.money_decimals > 8 || account.initial_balance_minor < 0 || start_ms < 0 ||
+                account.initial_balance_minor > balance_limit ||
                 execution.open_delay_ms < 0 || execution.response_delay_ms < 0 ||
                 execution.max_quote_age_ms < 0 || execution.bounded_wait_ms < 0 || execution.max_records == 0 ||
                 execution.max_records > 1000000 || !m_quotes)
@@ -85,10 +87,19 @@ namespace optionx::platforms::simulator {
 
         /// \brief Executes due events at their own timestamps, then advances to target.
         bool advance_to(std::int64_t target_ms) {
+            return advance_checkpoint(target_ms, true, {});
+        }
+
+        /// \brief Observe transitions at their economic time, optionally leaving events at T queued.
+        /// Returning false from the observer yields at the current event (e.g. owner shutdown).
+        bool advance_checkpoint(std::int64_t target_ms, bool include_target,
+                                const std::function<bool(const SimulatorTrade&)>& observe) {
             if (m_processing || m_stopped || target_ms < m_now) return false;
             m_processing = true;
+            bool yielded = false;
             try {
                 while (!m_events.empty() && m_events.front().when <= target_ms && !m_shutdown_requested) {
+                    if (!include_target && m_events.front().when == target_ms) break;
                     std::pop_heap(m_events.begin(), m_events.end(), Later{});
                     const auto event = m_events.back();
                     m_events.pop_back();
@@ -100,6 +111,10 @@ namespace optionx::platforms::simulator {
                     case EventKind::SETTLE: settle(record, event.index); break;
                     case EventKind::NOTIFY: deliver(record); break;
                     }
+                    if (observe && !observe(record.trade)) {
+                        yielded = true;
+                        break;
+                    }
                 }
             } catch (...) {
                 // Allocation failures stop the scenario without releasing opened risk.
@@ -109,7 +124,7 @@ namespace optionx::platforms::simulator {
             }
             m_processing = false;
             if (m_shutdown_requested) shutdown();
-            else m_now = target_ms;
+            else if (!yielded) m_now = target_ms;
             return true;
         }
 
@@ -323,7 +338,7 @@ namespace optionx::platforms::simulator {
             auto tick = quote(trade);
             if (!tick) { fail(record, index, TradeErrorCode::NO_CONNECTION); return; }
             const auto profit = win_profit(trade.order.stake_minor, *policy.payout_ppm);
-            if (!profit || *profit > max_money - m_account.balance_minor - m_profit_headroom) {
+            if (!profit || *profit > m_balance_limit - m_account.balance_minor - m_profit_headroom) {
                 fail(record, index, TradeErrorCode::INVALID_REQUEST); return;
             }
             trade.applied_rule_ids = std::move(policy.applied_rule_ids);
@@ -389,6 +404,7 @@ namespace optionx::platforms::simulator {
         std::vector<Record> m_records;
         std::vector<Event> m_events;
         std::int64_t m_now = 0;
+        const std::int64_t m_balance_limit; // Allows a DTO boundary to reserve representable win headroom.
         std::int64_t m_profit_headroom = 0;
         std::uint64_t m_sequence = 0;
         std::size_t m_callback_errors = 0;

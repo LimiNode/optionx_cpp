@@ -49,7 +49,8 @@ namespace optionx::components {
             AccountInfoUpdate update{
                 event.account_info->clone_shared(),
                 event.status,
-                event.message
+                event.message,
+                event.account_id
             };
             if (m_callback) m_callback(update);
         }

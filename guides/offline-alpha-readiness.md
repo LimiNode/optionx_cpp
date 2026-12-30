@@ -15,7 +15,7 @@ release assets, publish a MegaConnector build or execute demo/live broker trades
 | Offline simulator policy/core | Integer ledger, deterministic manual clock, finite scenario budgets |
 | Router quote integration | Explicit source identity, readiness/provenance; strict same-source settlement in SIM-3C |
 | Existing storage/bridges/Router | Independent capabilities; supported entry points and lifecycle guides apply |
-| Public SimulatorPlatform facade | Not shipped by SIM-4A identity/DTO contract; separate implementation/review needed |
+| Public SimulatorPlatform facade | [SIM-4B](simulator-platform.md): bounded manual DEMO, not a wall-clock or persistent trading service |
 | Production TradingSystem facade | Not a release claim; SyntheticHost remains test support |
 
 ## Acceptance Checklist

@@ -215,7 +215,8 @@ optionx_link_existing_dependencies(optionx_cpp
 
 option(OPTIONX_BUILD_SIMULATOR_EXAMPLES "Build offline simulator examples only" OFF)
 if(OPTIONX_BUILD_EXAMPLES OR OPTIONX_BUILD_SIMULATOR_EXAMPLES)
-    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark simulator_api_contract_example)
+    foreach(simulator_example simulator_core_example simulator_policy_benchmark simulator_execution_benchmark
+                              simulator_api_contract_example simulator_platform_example)
         add_executable(${simulator_example} examples/${simulator_example}.cpp)
         set_target_properties(${simulator_example} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
@@ -225,6 +226,12 @@ if(OPTIONX_BUILD_EXAMPLES OR OPTIONX_BUILD_SIMULATOR_EXAMPLES)
             target_link_libraries(${simulator_example} PRIVATE nlohmann_json::nlohmann_json)
         endif()
     endforeach()
+    target_link_libraries(simulator_platform_example PRIVATE optionx_cpp::optionx_cpp)
+    if(MSVC)
+        target_compile_options(simulator_platform_example PRIVATE /bigobj)
+        set_target_properties(simulator_platform_example PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
 endif()
 
 if(WIN32)
@@ -1217,7 +1224,7 @@ if(OPTIONX_BUILD_TESTS)
 
         add_executable(${test_name} ${test_src})
         target_compile_features(${test_name} PRIVATE cxx_std_17)
-        if(test_name MATCHES "^simulator_(market_data|api)_.*test$")
+        if(test_name MATCHES "^simulator_(market_data|api|platform)_.*test$")
             set_target_properties(${test_name} PROPERTIES
                 CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
             find_package(Threads REQUIRED)
