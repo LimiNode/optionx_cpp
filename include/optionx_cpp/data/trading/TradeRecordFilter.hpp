@@ -3,10 +3,9 @@
 #define OPTIONX_HEADER_DATA_TRADING_TRADE_RECORD_FILTER_HPP_INCLUDED
 
 /// \file TradeRecordFilter.hpp
-/// \brief Defines TradeRecordFilter and IncludeExcludeFilter for querying trade records.
+/// \brief Defines flat, composable field predicates for local trade history.
 
 #include <vector>
-#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -15,78 +14,58 @@
 
 namespace optionx {
 
-    /// \class IncludeExcludeFilter
-    /// \brief Generic include/exclude filter for matching values.
-    template<class T>
-    class IncludeExcludeFilter {
-    public:
-        std::vector<T> include; ///< Values that must be present (empty = allow all).
-        std::vector<T> exclude; ///< Values that must not be present.
-
-        /// \brief Returns true if the value passes the filter.
-        bool match(const T& value) const {
-            if (!include.empty()) {
-                if (std::find(include.begin(), include.end(), value) == include.end()) {
-                    return false;
-                }
-            }
-            if (!exclude.empty()) {
-                if (std::find(exclude.begin(), exclude.end(), value) != exclude.end()) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// \brief Adds a value to the include list.
-        void add_include(const T& value) { include.push_back(value); }
-
-        /// \brief Adds a value to the exclude list.
-        void add_exclude(const T& value) { exclude.push_back(value); }
-
-        /// \brief Clears the include list.
-        void clear_include() { include.clear(); }
-
-        /// \brief Clears the exclude list.
-        void clear_exclude() { exclude.clear(); }
-
-        /// \brief Clears both lists.
-        void clear() { include.clear(); exclude.clear(); }
-
-        /// \brief Returns true if both lists are empty.
-        bool empty() const { return include.empty() && exclude.empty(); }
-    };
-
     /// \class TradeRecordFilter
-    /// \brief Comprehensive filter for TradeRecord queries and statistics.
+    /// \brief AND across dimensions; an empty positive list allows all, exclusions win.
     class TradeRecordFilter {
     public:
-        IncludeExcludeFilter<PlatformType> platforms;
-        IncludeExcludeFilter<AccountType> accounts;
-        IncludeExcludeFilter<CurrencyType> currencies;
-        IncludeExcludeFilter<OptionType> option_types;
-        IncludeExcludeFilter<OrderType> order_types;
-        IncludeExcludeFilter<TradeState> trade_states;
-        IncludeExcludeFilter<TradeErrorCode> error_codes;
+        std::vector<PlatformType> platform_types;
+        std::vector<PlatformType> excluded_platform_types;
+        std::vector<AccountType> account_types;
+        std::vector<AccountType> excluded_account_types;
+        std::vector<CurrencyType> trade_currencies; ///< TradeRecord::currency, not account currency.
+        std::vector<CurrencyType> excluded_trade_currencies;
+        std::vector<OptionType> option_types;
+        std::vector<OptionType> excluded_option_types;
+        std::vector<OrderType> order_types;
+        std::vector<OrderType> excluded_order_types;
+        std::vector<TradeState> trade_states;
+        std::vector<TradeState> excluded_trade_states;
+        std::vector<TradeErrorCode> error_codes;
+        std::vector<TradeErrorCode> excluded_error_codes;
 
-        IncludeExcludeFilter<std::string> symbols;
-        IncludeExcludeFilter<std::string> signals;
-        IncludeExcludeFilter<std::string> user_data;
-        IncludeExcludeFilter<std::string> mm_group_names;
+        std::vector<std::string> symbols;
+        std::vector<std::string> excluded_symbols;
+        std::vector<std::string> signal_names;
+        std::vector<std::string> excluded_signal_names;
+        std::vector<std::string> user_data;
+        std::vector<std::string> excluded_user_data;
+        std::vector<std::string> mm_group_names;
+        std::vector<std::string> excluded_mm_group_names;
 
-        IncludeExcludeFilter<std::int64_t> account_ids;
-        IncludeExcludeFilter<std::int64_t> option_ids;
-        IncludeExcludeFilter<TradeId> trade_ids;
-        IncludeExcludeFilter<std::uint32_t> signal_ids;
-        IncludeExcludeFilter<std::int64_t> unique_ids;
+        std::vector<std::int64_t> account_ids;
+        std::vector<std::int64_t> excluded_account_ids;
+        std::vector<std::int64_t> option_ids;
+        std::vector<std::int64_t> excluded_option_ids;
+        std::vector<TradeId> trade_ids;
+        std::vector<TradeId> excluded_trade_ids;
+        std::vector<SignalId> signal_ids;
+        std::vector<SignalId> excluded_signal_ids;
+        std::vector<std::int64_t> unique_ids;
+        std::vector<std::int64_t> excluded_unique_ids;
 
-        IncludeExcludeFilter<std::uint32_t> durations;
-        IncludeExcludeFilter<std::int32_t> mm_steps;
+        std::vector<std::uint32_t> durations;
+        std::vector<std::uint32_t> excluded_durations;
+        std::vector<std::int32_t> mm_steps;
+        std::vector<std::int32_t> excluded_mm_steps;
 
-        IncludeExcludeFilter<std::uint32_t> hours;
-        IncludeExcludeFilter<std::uint32_t> weekdays;
-        IncludeExcludeFilter<std::uint32_t> month_days;
-        IncludeExcludeFilter<std::uint32_t> months;
+        std::vector<std::uint32_t> hours;
+        std::vector<std::uint32_t> excluded_hours;
+        std::vector<std::uint32_t> weekdays;
+        std::vector<std::uint32_t> excluded_weekdays;
+        std::vector<std::uint32_t> month_days;
+        std::vector<std::uint32_t> excluded_month_days;
+        std::vector<std::uint32_t> months;
+        std::vector<std::uint32_t> excluded_months;
 
         std::int64_t start_second_of_day = 0;   ///< Range start in seconds from midnight (0..86399).
         std::int64_t stop_second_of_day = 0;    ///< Range end in seconds from midnight (0..86399).

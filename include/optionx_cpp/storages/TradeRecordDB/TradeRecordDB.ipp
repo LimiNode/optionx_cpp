@@ -101,6 +101,36 @@ namespace optionx::storage {
         }
     }
 
+    inline TradeRecordDBBatchWriteResult TradeRecordDB::upsert_batch(
+            const std::vector<TradeRecord>& records) {
+        std::lock_guard<std::mutex> lock(m_db_mutex);
+        if (!is_open_no_lock()) {
+            return detail::list_error(TradeRecordDBStatus::NOT_OPEN, "TradeRecordDB is not open");
+        }
+        if (m_read_only) {
+            return detail::list_error(TradeRecordDBStatus::READ_ONLY, "TradeRecordDB is read-only");
+        }
+        try {
+            TradeRecordDBBatchWriteResult result;
+            result.status = TradeRecordDBStatus::SUCCESS;
+            if (records.empty()) return result;
+            result.records.reserve(records.size());
+            auto txn = m_connection->transaction(mdbxc::TransactionMode::WRITABLE);
+            for (const auto& record : records) {
+                auto row = upsert_in_transaction(record, txn.handle());
+                if (!row.ok()) {
+                    return detail::list_error(row.status,
+                        "Record " + std::to_string(result.records.size()) + ": " + row.message);
+                }
+                result.records.push_back(std::move(row.record));
+            }
+            txn.commit();
+            return result;
+        } catch (const std::exception& ex) {
+            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
+        }
+    }
+
     inline TradeRecordDBWriteResult TradeRecordDB::write(TradeRecord record) {
         std::lock_guard<std::mutex> lock(m_db_mutex);
         try {
@@ -141,29 +171,18 @@ namespace optionx::storage {
     }
 
     inline TradeRecordDBListResult TradeRecordDB::find_by_timestamp(std::int64_t timestamp_ms) const {
-        std::lock_guard<std::mutex> lock(m_db_mutex);
-        try {
-            return find_by_timestamp_no_lock(timestamp_ms);
-        } catch (const mdbxc::MdbxException& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_by_timestamp database error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        } catch (const std::exception& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_by_timestamp error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        }
+        return find_range(timestamp_ms, timestamp_ms);
     }
 
     inline TradeRecordDBListResult TradeRecordDB::find_range(std::int64_t start_ms, std::int64_t stop_ms) const {
-        std::lock_guard<std::mutex> lock(m_db_mutex);
-        try {
-            return find_range_no_lock(start_ms, stop_ms);
-        } catch (const mdbxc::MdbxException& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_range database error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        } catch (const std::exception& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_range error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
+        if (start_ms < 0 || stop_ms < 0) {
+            return detail::list_error(TradeRecordDBStatus::INVALID_ARGUMENT, "TradeRecord timestamp range is invalid");
         }
+        TradeRecordQuery query;
+        query.selection.range_mode = TimeRangeMode::CLOSED;
+        query.selection.start_ms = start_ms;
+        query.selection.stop_ms = stop_ms;
+        return find_records(query);
     }
 
     inline TradeRecordDBListResult TradeRecordDB::find_records(const optionx::TradeRecordQuery& query) const {
@@ -190,16 +209,7 @@ namespace optionx::storage {
     inline TradeRecordDBListResult TradeRecordDB::find_today(
             std::int64_t now_ms,
             const optionx::TradeTimeZone& time_zone) const {
-        std::lock_guard<std::mutex> lock(m_db_mutex);
-        try {
-            return find_today_no_lock(now_ms, time_zone);
-        } catch (const mdbxc::MdbxException& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_today database error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        } catch (const std::exception& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_today error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        }
+        return find_day(now_ms, time_zone);
     }
 
     inline TradeRecordDBListResult TradeRecordDB::find_today(
@@ -211,16 +221,12 @@ namespace optionx::storage {
     inline TradeRecordDBListResult TradeRecordDB::find_day(
             std::int64_t day_start_ms,
             const optionx::TradeTimeZone& time_zone) const {
-        std::lock_guard<std::mutex> lock(m_db_mutex);
-        try {
-            return find_day_no_lock(day_start_ms, time_zone);
-        } catch (const mdbxc::MdbxException& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_day database error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        } catch (const std::exception& ex) {
-            LOGIT_PRINT_ERROR("TradeRecordDB find_day error: ", ex);
-            return detail::list_error(TradeRecordDBStatus::DB_ERROR, ex.what());
-        }
+        TradeRecordQuery query;
+        query.selection.range_mode = TimeRangeMode::HALF_OPEN;
+        query.selection.time_zone = time_zone;
+        query.selection.start_ms = time_zone.start_of_local_day_utc_ms(day_start_ms);
+        query.selection.stop_ms = time_zone.next_local_day_start_utc_ms(day_start_ms);
+        return find_records(query);
     }
 
     inline TradeRecordDBListResult TradeRecordDB::find_day(
@@ -561,8 +567,6 @@ namespace optionx::storage {
                     "TradeRecordDB could not reserve a trade_id");
             }
         }
-        record.trade_id = selected_trade_id;
-
         const auto existing_composite_opt = m_trade_id_index->find(selected_trade_id, txn);
         const auto ts_ms = detail::selected_timestamp_ms(record);
         const auto unix_minutes = detail::timestamp_ms_to_unix_minutes(ts_ms);
@@ -595,6 +599,8 @@ namespace optionx::storage {
             }
         }
 
+        // A rejected write must not expose an ID from a rolled-back reservation.
+        record.trade_id = selected_trade_id;
         m_records->insert_or_assign(new_composite_key, record, txn);
         if (record.unique_id > 0) {
             m_uid_index->insert_or_assign(record.unique_id, new_composite_key, txn);
@@ -672,182 +678,122 @@ namespace optionx::storage {
         return result;
     }
 
-    inline TradeRecordDBListResult TradeRecordDB::find_by_timestamp_no_lock(std::int64_t timestamp_ms) const {
-        if (!is_open_no_lock()) {
-            return detail::list_error(TradeRecordDBStatus::NOT_OPEN, "TradeRecordDB is not open");
-        }
-        if (timestamp_ms < 0) {
-            return detail::list_error(TradeRecordDBStatus::INVALID_ARGUMENT, "TradeRecord timestamp is invalid");
-        }
-
-        const auto target_min = detail::timestamp_ms_to_unix_minutes(timestamp_ms);
-        const auto start_key = detail::make_composite_key(target_min, 0);
-        const auto stop_key = detail::make_composite_key(target_min, 0xFFFFFFFFu);
-
+    template<class Visit>
+    inline void TradeRecordDB::visit_selected_no_lock(
+            const TradeRecordSelection& selection, Visit&& visit) const {
+        // Only AUTO and positive placement bounds align with the canonical key.
+        const bool indexed = selection.resolved_range_mode() != TimeRangeMode::NONE &&
+            detail::in_minute_order(selection);
+        const auto first = indexed ? detail::make_composite_key(
+            detail::timestamp_ms_to_unix_minutes(selection.start_ms), 0) : 0;
+        const auto last = indexed ? detail::make_composite_key(
+            detail::timestamp_ms_to_unix_minutes(selection.stop_ms), UINT32_MAX) : UINT64_MAX;
         auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
-        TradeRecordDBListResult result;
-        result.status = TradeRecordDBStatus::SUCCESS;
 
-        m_records->for_each_range(start_key, stop_key, [&result, timestamp_ms](const std::uint64_t&, const TradeRecord& rec) {
-            if (detail::selected_timestamp_ms(rec) == timestamp_ms) {
-                result.records.push_back(rec);
-            }
-            return true;
-        }, txn.handle());
+        // A projected view uses one snapshot for both the anchor and the result.
+        std::int64_t stale_border = 0;
+        if (selection.fix_stale_status) {
+            auto population = selection;
+            population.filter.trade_states.clear();
+            population.filter.excluded_trade_states.clear();
+            population.filter.only_terminal = false;
+            population.filter.only_non_terminal = false;
+            std::int64_t latest = 0;
+            m_records->for_each_range(first, last, [&](std::uint64_t, const TradeRecord& rec) {
+                if (is_terminal_trade_state(rec.trade_state) && rec.close_date > latest &&
+                    TradeRecordFilterMatcher::match(rec, population)) {
+                    latest = rec.close_date;
+                }
+                return true;
+            }, txn);
+            const auto max_wait = (std::numeric_limits<std::int64_t>::max)() / 1000;
+            stale_border = latest - (std::min)(selection.wait_status_sec, max_wait) * 1000;
+        }
 
+        m_records->for_each_range(first, last, [&](std::uint64_t key, const TradeRecord& rec) {
+            const auto accept = [&](const TradeRecord& row) {
+                return !TradeRecordFilterMatcher::match(row, selection) || visit(key, row);
+            };
+            if (!TradeRecordStatusFixer::is_stale(rec, stale_border)) return accept(rec);
+            auto copy = rec;
+            copy.trade_state = TradeState::CHECK_ERROR;
+            return accept(copy);
+        }, txn);
         txn.commit();
-
-        std::sort(result.records.begin(), result.records.end(), [](const TradeRecord& lhs, const TradeRecord& rhs) {
-            const auto lhs_timestamp = detail::selected_timestamp_ms(lhs);
-            const auto rhs_timestamp = detail::selected_timestamp_ms(rhs);
-            if (lhs_timestamp != rhs_timestamp) return lhs_timestamp < rhs_timestamp;
-            return lhs.trade_id < rhs.trade_id;
-        });
-        return result;
     }
 
-    inline TradeRecordDBListResult TradeRecordDB::find_range_no_lock(std::int64_t start_ms, std::int64_t stop_ms) const {
+    inline TradeRecordDBListResult TradeRecordDB::find_records_no_lock(const TradeRecordQuery& query) const {
         if (!is_open_no_lock()) {
             return detail::list_error(TradeRecordDBStatus::NOT_OPEN, "TradeRecordDB is not open");
         }
-        if (start_ms < 0 || stop_ms < 0 || start_ms > stop_ms) {
-            return detail::list_error(TradeRecordDBStatus::INVALID_ARGUMENT, "TradeRecord timestamp range is invalid");
+        const auto& selection = query.selection;
+        if (!selection.valid()) {
+            return detail::list_error(TradeRecordDBStatus::INVALID_ARGUMENT, "Invalid trade record selection");
         }
-
-        const auto start_min = detail::timestamp_ms_to_unix_minutes(start_ms);
-        const auto stop_min = detail::timestamp_ms_to_unix_minutes(stop_ms);
-        const auto start_key = detail::make_composite_key(start_min, 0);
-        const auto stop_key = detail::make_composite_key(stop_min, 0xFFFFFFFFu);
-
-        auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
         TradeRecordDBListResult result;
         result.status = TradeRecordDBStatus::SUCCESS;
+        auto& rows = result.records;
+        const auto before = [&](const TradeRecord& a, const TradeRecord& b) {
+            const auto ta = select_timestamp_ms(a, selection.time_field);
+            const auto tb = select_timestamp_ms(b, selection.time_field);
+            if (ta != tb) return query.ascending ? ta < tb : ta > tb;
+            return query.ascending ? a.trade_id < b.trade_id : a.trade_id > b.trade_id;
+        };
 
-        m_records->for_each_range(start_key, stop_key, [&result, start_ms, stop_ms](const std::uint64_t&, const TradeRecord& rec) {
-            const auto timestamp = detail::selected_timestamp_ms(rec);
-            if (timestamp >= start_ms && timestamp <= stop_ms) {
-                result.records.push_back(rec);
+        if (query.ascending && detail::in_minute_order(selection)) {
+            // MDBX orders minutes but not exact milliseconds or full IDs. Sort
+            // complete minutes, never drop ties at the page boundary.
+            std::vector<TradeRecord> bucket;
+            std::int32_t minute = 0;
+            auto skip = query.offset;
+            const auto flush_bucket = [&] {
+                if (skip >= bucket.size()) {
+                    skip -= bucket.size();
+                } else {
+                    std::sort(bucket.begin(), bucket.end(), before);
+                    for (auto i = skip; i < bucket.size(); ++i) {
+                        rows.push_back(std::move(bucket[i]));
+                        if (query.limit && rows.size() == query.limit) return false;
+                    }
+                    skip = 0;
+                }
+                bucket.clear();
+                return true;
+            };
+            visit_selected_no_lock(selection, [&](std::uint64_t key, const TradeRecord& rec) {
+                const auto next = detail::composite_key_minutes(key);
+                if (next != minute && !flush_bucket()) return false;
+                minute = next;
+                bucket.push_back(rec);
+                return true;
+            });
+            if (!query.limit || rows.size() < query.limit) flush_bucket();
+            return result;
+        }
+
+        // Other axes and descending requests need the whole scan, but only
+        // offset + limit contenders when the caller asks for a finite page.
+        const auto max_size = (std::numeric_limits<std::size_t>::max)();
+        const bool bounded = query.limit && query.offset <= max_size - query.limit;
+        const auto keep = bounded ? query.offset + query.limit : max_size;
+        visit_selected_no_lock(selection, [&](std::uint64_t, const TradeRecord& rec) {
+            if (rows.size() < keep) {
+                rows.push_back(rec);
+                if (rows.size() == keep) std::make_heap(rows.begin(), rows.end(), before);
+            } else if (before(rec, rows.front())) {
+                std::pop_heap(rows.begin(), rows.end(), before);
+                rows.back() = rec;
+                std::push_heap(rows.begin(), rows.end(), before);
             }
             return true;
-        }, txn.handle());
-
-        txn.commit();
-
-        std::sort(result.records.begin(), result.records.end(), [](const TradeRecord& lhs, const TradeRecord& rhs) {
-            const auto lhs_timestamp = detail::selected_timestamp_ms(lhs);
-            const auto rhs_timestamp = detail::selected_timestamp_ms(rhs);
-            if (lhs_timestamp != rhs_timestamp) return lhs_timestamp < rhs_timestamp;
-            return lhs.trade_id < rhs.trade_id;
         });
-        return result;
-    }
-
-    inline TradeRecordDBListResult TradeRecordDB::find_records_no_lock(const optionx::TradeRecordQuery& query) const {
-        if (!is_open_no_lock()) {
-            return detail::list_error(TradeRecordDBStatus::NOT_OPEN, "TradeRecordDB is not open");
-        }
-
-        TradeRecordDBListResult result;
-        result.status = TradeRecordDBStatus::SUCCESS;
-
-        // Only AUTO and positive place dates are guaranteed to use the indexed
-        // minute. There is no bound on the distance to a send, open or close.
-        using Field = optionx::TradeRecordTimeField;
-        const bool indexed = query.range_mode != optionx::TimeRangeMode::NONE &&
-            (query.time_field == Field::AUTO ||
-             (query.time_field == Field::PLACE_DATE && query.start_ms > 0));
-        const auto start_min = indexed ? detail::timestamp_ms_to_unix_minutes(query.start_ms)
-                                       : std::numeric_limits<std::int32_t>::min();
-        const auto stop_min = indexed ? detail::timestamp_ms_to_unix_minutes(query.stop_ms)
-                                      : std::numeric_limits<std::int32_t>::max();
-        const auto start_key = detail::make_composite_key(start_min, 0);
-        const auto stop_key = detail::make_composite_key(stop_min, 0xFFFFFFFFu);
-
-        // Terminal rows in the selected population anchor the projection,
-        // even if the caller only wants to see non-terminal rows.
-        auto selection = query;
-        if (query.fix_stale_status) {
-            selection.filter.trade_states.clear();
-            selection.filter.only_terminal = false;
-            selection.filter.only_non_terminal = false;
-        }
-        auto txn = m_connection->transaction(mdbxc::TransactionMode::READ_ONLY);
-
-        m_records->for_each_range(start_key, stop_key, [&](const std::uint64_t&, const TradeRecord& rec) {
-            if (TradeRecordFilterMatcher::match(rec, selection)) {
-                result.records.push_back(rec);
-            }
-            return true;
-        }, txn.handle());
-
-        txn.commit();
-
-        // Apply stale-status correction in-memory.
-        if (query.fix_stale_status) {
-            constexpr auto max_wait = std::numeric_limits<std::int64_t>::max() / 1000;
-            const auto wait = std::clamp<std::int64_t>(query.wait_status_sec, 0, max_wait);
-            TradeRecordStatusFixer::fix_stale_statuses(result.records, wait * 1000);
-            const auto& filter = query.filter;
-            if (!filter.trade_states.empty() || filter.only_terminal || filter.only_non_terminal) {
-                auto& rows = result.records;
-                rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const TradeRecord& rec) {
-                    return !TradeRecordFilterMatcher::match(rec, query);
-                }), rows.end());
-            }
-        }
-
-        // Sort by the user-selected timestamp.
-        if (query.ascending) {
-            std::sort(result.records.begin(), result.records.end(),
-                [&query](const TradeRecord& lhs, const TradeRecord& rhs) {
-                    const auto lhs_ts = optionx::select_timestamp_ms(lhs, query.time_field);
-                    const auto rhs_ts = optionx::select_timestamp_ms(rhs, query.time_field);
-                    if (lhs_ts != rhs_ts) return lhs_ts < rhs_ts;
-                    return lhs.trade_id < rhs.trade_id;
-                });
+        if (query.offset >= rows.size()) {
+            rows.clear();
         } else {
-            std::sort(result.records.begin(), result.records.end(),
-                [&query](const TradeRecord& lhs, const TradeRecord& rhs) {
-                    const auto lhs_ts = optionx::select_timestamp_ms(lhs, query.time_field);
-                    const auto rhs_ts = optionx::select_timestamp_ms(rhs, query.time_field);
-                    if (lhs_ts != rhs_ts) return lhs_ts > rhs_ts;
-                    return lhs.trade_id > rhs.trade_id;
-                });
+            std::sort(rows.begin(), rows.end(), before);
+            if (query.offset) rows.erase(rows.begin(), rows.begin() + query.offset);
         }
-
-        // Apply offset / limit pagination.
-        if (query.offset > 0) {
-            if (query.offset >= result.records.size()) {
-                result.records.clear();
-            } else {
-                result.records.erase(result.records.begin(), result.records.begin() + query.offset);
-            }
-        }
-        if (query.limit > 0 && result.records.size() > query.limit) {
-            result.records.resize(query.limit);
-        }
-
         return result;
-    }
-
-    inline TradeRecordDBListResult TradeRecordDB::find_today_no_lock(
-            std::int64_t now_ms,
-            const optionx::TradeTimeZone& time_zone) const {
-        return find_day_no_lock(now_ms, time_zone);
-    }
-
-    inline TradeRecordDBListResult TradeRecordDB::find_day_no_lock(
-            std::int64_t day_start_ms,
-            const optionx::TradeTimeZone& time_zone) const {
-        optionx::TradeRecordQuery query;
-        query.time_field = optionx::TradeRecordTimeField::AUTO;
-        query.range_mode = optionx::TimeRangeMode::HALF_OPEN;
-        query.time_zone = time_zone;
-
-        query.start_ms = time_zone.start_of_local_day_utc_ms(day_start_ms);
-        query.stop_ms = time_zone.next_local_day_start_utc_ms(day_start_ms);
-
-        return find_records_no_lock(query);
     }
 
     inline TradeRecordDBStatus TradeRecordDB::erase_by_trade_id_no_lock(TradeId trade_id) {

@@ -25,6 +25,9 @@ namespace optionx::storage {
     /// \brief Result of a TradeRecord write operation.
     using TradeRecordDBWriteResult = StorageWriteResult<TradeRecord>;
 
+    /// \brief Normalized snapshots in input order, empty on rollback.
+    using TradeRecordDBBatchWriteResult = StorageListResult<TradeRecord>;
+
     /// \brief Result of a single-record TradeRecord read operation.
     using TradeRecordDBReadResult = StorageReadResult<TradeRecord>;
 

@@ -60,64 +60,56 @@ namespace optionx::storage {
             // Compute per-platform stats
             for (const auto& pt : meta.platforms) {
                 auto cfg = config;
-                cfg.filter.platforms.include.clear();
-                cfg.filter.platforms.add_include(pt);
+                cfg.filter.platform_types = {pt};
                 meta.platform_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Per-account stats
             for (const auto& at : meta.accounts) {
                 auto cfg = config;
-                cfg.filter.accounts.include.clear();
-                cfg.filter.accounts.add_include(at);
+                cfg.filter.account_types = {at};
                 meta.account_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Per-currency stats
             for (const auto& ct : meta.currencies) {
                 auto cfg = config;
-                cfg.filter.currencies.include.clear();
-                cfg.filter.currencies.add_include(ct);
+                cfg.filter.trade_currencies = {ct};
                 meta.currency_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Per-symbol stats
             for (const auto& sym : meta.symbols) {
                 auto cfg = config;
-                cfg.filter.symbols.include.clear();
-                cfg.filter.symbols.add_include(sym);
+                cfg.filter.symbols = {sym};
                 meta.symbol_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Per-signal stats
             for (const auto& sig : meta.signals) {
                 auto cfg = config;
-                cfg.filter.signals.include.clear();
-                cfg.filter.signals.add_include(sig);
+                cfg.filter.signal_names = {sig};
                 meta.signal_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Per-duration stats
             for (const auto& dur : meta.durations) {
                 auto cfg = config;
-                cfg.filter.durations.include.clear();
-                cfg.filter.durations.add_include(dur);
+                cfg.filter.durations = {dur};
                 meta.duration_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Hourly stats (0..23)
             for (std::uint32_t h = 0; h < 24; ++h) {
                 auto cfg = config;
-                cfg.filter.hours.include.clear();
-                cfg.filter.hours.add_include(h);
+                cfg.filter.hours = {h};
                 meta.hour_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 
             // Weekday stats (0=Sunday .. 6=Saturday)
             for (std::uint32_t wd = 0; wd < 7; ++wd) {
                 auto cfg = config;
-                cfg.filter.weekdays.include.clear();
-                cfg.filter.weekdays.add_include(wd);
+                cfg.filter.weekdays = {wd};
                 meta.weekday_stats.push_back(std::move(*TradeStatsCalculator::calc(records, cfg)));
             }
 

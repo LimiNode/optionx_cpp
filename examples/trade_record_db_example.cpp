@@ -20,7 +20,7 @@ int main() {
     // TradeRecordDB stores normalized trade lifecycle snapshots in an MDBX
     // environment. relative_to_exe keeps the example data next to the binary.
     mdbxc::Config config = optionx::storage::TradeRecordDB::default_config();
-    config.pathname = "data/examples/trade_record_db";
+    config.pathname = "data/examples/trade_record_db_v2";
     config.max_dbs = 4;
     config.no_subdir = false;
     config.relative_to_exe = true;
@@ -36,6 +36,7 @@ int main() {
     // execution starts.
     optionx::TradeRequest request;
     request.symbol = "EURUSD";
+    request.signal_id = 42;
     request.signal_name = "mean-reversion";
     request.comment = "example trade";
     request.account_id = 7001;
@@ -72,14 +73,36 @@ int main() {
         std::cout << "Found by trade ID, symbol: " << found_by_id.record.symbol << std::endl;
     }
 
-    auto closed_record = make_closed_record(open_write.record, open_timestamp + 60000);
-    auto close_write = db.upsert(closed_record);
-    if (!close_write.ok()) {
-        std::cerr << "Close record update failed: " << close_write.message << std::endl;
+    // Two physical legs of one signal, distinct account and local/broker IDs.
+    const auto closed = make_closed_record(open_write.record, open_timestamp + 60000);
+    auto second = closed;
+    second.trade_id = db.get_trade_id();
+    if (!second.trade_id) return 1;
+    second.account_id = 7002;
+    second.option_id = 123457;
+    second.option_hash = "broker-order-123457";
+    const auto written = db.upsert_batch({closed, second});
+    if (!written.ok()) {
+        std::cerr << "No snapshots committed: " << written.message << '\n';
         return 1;
     }
 
-    std::cout << "Updated state to WIN, profit: " << close_write.record.profit << std::endl;
+    optionx::TradeRecordQuery page;
+    page.selection.stop_ms = open_timestamp + 1;
+    page.selection.start_ms = page.selection.stop_ms - 7LL * 86400000;
+    page.selection.filter.signal_ids = {request.signal_id};
+    page.selection.filter.trade_currencies = {optionx::CurrencyType::USD};
+    page.selection.filter.excluded_symbols = {"BTCUSD"};
+    page.limit = 20;
+    page.ascending = false;
+    const auto listed = db.find_records(page);
+    if (!listed.ok()) {
+        std::cerr << "Cannot read history: " << listed.message << '\n';
+        return 1;
+    }
+    std::cout << "Weekly page: " << listed.records.size() << '\n';
+
+    std::cout << "Updated state to WIN, profit: " << written.records.front().profit << std::endl;
 
     // Reads are available both synchronously and through the buffered callback
     // path used by event-loop integrations.

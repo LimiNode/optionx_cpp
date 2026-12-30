@@ -45,11 +45,14 @@ namespace optionx::storage::detail {
     /// Order of precedence for AUTO mode: place_date -> send_date -> open_date -> close_date.
     /// The backend must set place_date before writing a record; otherwise the record may not be found by range queries.
     inline std::int64_t selected_timestamp_ms(const TradeRecord& record) noexcept {
-        if (record.place_date > 0) return record.place_date;
-        if (record.send_date > 0) return record.send_date;
-        if (record.open_date > 0) return record.open_date;
-        if (record.close_date > 0) return record.close_date;
-        return 0;
+        return select_timestamp_ms(record, TradeRecordTimeField::AUTO);
+    }
+
+    /// \brief Whether the selected timestamps are monotone between indexed minutes.
+    inline bool in_minute_order(const TradeRecordSelection& selection) noexcept {
+        return selection.time_field == TradeRecordTimeField::AUTO ||
+            (selection.time_field == TradeRecordTimeField::PLACE_DATE &&
+             selection.resolved_range_mode() != TimeRangeMode::NONE && selection.start_ms > 0);
     }
 
     constexpr std::uint32_t kMinutesBias = 0x80000000u;
