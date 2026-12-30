@@ -17,9 +17,28 @@ namespace optionx::platforms::simulator {
 class SimulatorMarketDataBinding {
 public:
     using clock_t = std::function<std::int64_t()>;
+
+    /// \brief Owned ingress for a manual checkpoint. Resolve READY epochs in observation order.
+    struct Observation {
+        std::uint64_t generation = 0;
+        bool ready = false;
+        std::optional<SimulatorTick> tick;
+
+        void apply(SimulatorQuoteBook& book, std::int64_t received_ms) {
+            if (!generation) book.block();
+            else if (!tick) book.status(generation, ready, received_ms);
+            else {
+                tick->received_ms = received_ms;
+                book.observe(generation, book.ready_epoch(generation), std::move(*tick));
+            }
+        }
+    };
+    using ingress_t = std::function<void(Observation)>;
+
     SimulatorMarketDataBinding(market_data::MarketDataRouter& router,
         std::shared_ptr<market_data::BaseMarketDataProvider> provider,
-        std::shared_ptr<SimulatorQuoteBook> book, SimulatorMarketDataConfig config, clock_t clock)
+        std::shared_ptr<SimulatorQuoteBook> book, SimulatorMarketDataConfig config, clock_t clock,
+        ingress_t ingress = {})
         : m_provider(std::move(provider)), m_book(std::move(book)) {
         if (!m_provider || !m_book || !clock || !config.provider_key ||
             config.provider_symbol.empty() || config.provider_symbol.size() > 64 ||
@@ -38,6 +57,7 @@ public:
         try {
             m_subscriber = std::make_shared<Subscriber>(m_book, config, std::move(clock),
                 m_provider->provider_id(), m_generation);
+            m_subscriber->ingress = std::move(ingress);
             const std::weak_ptr<Subscriber> weak = m_subscriber;
             m_route = router.subscribe_ticks(config.provider_key, m_subscriber,
                 market_data::TickSubscriptionRequest(config.provider_symbol), [weak](auto result) {
@@ -75,6 +95,7 @@ private:
         std::weak_ptr<SimulatorQuoteBook> book;
         SimulatorMarketDataConfig config;
         clock_t clock;
+        ingress_t ingress;
         std::atomic_bool enabled{true};
         const std::thread::id owner = std::this_thread::get_id();
         std::uint64_t instance;
@@ -106,7 +127,11 @@ private:
         void on_market_data_status(const market_data::MarketDataStatusUpdate& update) override {
             if (auto value = book.lock()) {
                 if (!on_owner(value) || !matches(update.subscription)) return;
-                try { value->status(generation, update.status == market_data::MarketDataStreamStatus::READY, clock()); }
+                try {
+                    const bool ready = update.status == market_data::MarketDataStreamStatus::READY;
+                    if (ingress) ingress({generation, ready, {}});
+                    else value->status(generation, ready, clock());
+                }
                 catch (...) { value->block(); }
             }
         }
@@ -153,9 +178,13 @@ private:
             if (auto value = book.lock()) {
                 if (!on_owner(value) || !matches(batch.subscription)) return;
                 try {
-                    if (batch.items.size() > 4096 || batch.price_digits != config.price_decimals) { value->block(); return; }
-                    const auto epoch = value->ready_epoch(generation);
-                    const auto received = clock();
+                    if (batch.items.size() > 4096 || batch.price_digits != config.price_decimals) {
+                        if (ingress) ingress({});
+                        else value->block();
+                        return;
+                    }
+                    const auto epoch = ingress ? 0 : value->ready_epoch(generation);
+                    const auto received = ingress ? 0 : clock();
                     for (const auto& tick : batch.items) {
                         if (tick.time_ms > static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()) ||
                             tick.has_flag(MarketDataFlags::HISTORICAL) || tick.has_flag(MarketDataFlags::BACKFILL)) continue;
@@ -170,7 +199,8 @@ private:
                         quote.price_side = config.price_side;
                         quote.provider_symbol = config.provider_symbol;
                         quote.compatibility_profile = config.compatibility_profile;
-                        value->observe(generation, epoch, std::move(quote));
+                        if (ingress) ingress({generation, false, std::move(quote)});
+                        else value->observe(generation, epoch, std::move(quote));
                     }
                 } catch (...) { value->block(); }
             }

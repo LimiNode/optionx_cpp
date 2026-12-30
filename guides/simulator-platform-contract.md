@@ -1,28 +1,29 @@
 # SimulatorPlatform contract (SIM-0)
 
-Status: design contract, not an implemented API. `SimulatorPlatform` is an
+Status: design history. The [SIM-4B guide](simulator-platform.md) specifies
+the implemented manual subset and its limits. `SimulatorPlatform` is an
 independent paper-trading platform for binary/fixed-outcome contracts. It may
 consume real or replayed quotes, but it never delegates trades to another
 platform. Integration with Trading System is a later, separate test target.
 
 SIM-2's implemented autonomous core and compiling usage are documented in
 [simulator-core.md](simulator-core.md). That bounded offline API is not the
-future platform facade or Router integration sketched below.
+platform facade or Router integration sketched below.
 
 [SIM-4A](simulator-api-contract.md) audits those existing APIs and provides an
-opt-in identity/DTO prototype plus compiling example. The runtime facade is a
-separate review gate; SIM-4A does not implement it or change broker APIs.
+opt-in identity/DTO mapper plus compiling example. SIM-4B uses this mapper
+without changing broker semantics.
 
 ## Existing boundaries and compatibility
 
 - Use `PlatformType::SIMULATOR`; do not add another platform kind.
-- The public facade will be `optionx::platforms::SimulatorPlatform`, through
+- The public facade is `optionx::platforms::SimulatorPlatform`, through
   `BaseTradingPlatform` and `BaseTradingApi`. The latter already defines
   `place_trade`, result/history queries, and callback ownership. The former
   supplies `run(false)`, `process`, `shutdown`, `post_task`, connection events,
   account information, and trading-condition callbacks.
 - `BaseTradingPlatform::configure(unique_ptr<IEndpointConfig>)` checks the
-  `IPlatformConfig` family. A future simulator overrides the protected
+  `IPlatformConfig` family. The simulator overrides the protected
   application hook for `simulator::Config`, not the auth path. Configuration
   acceptance is not authentication.
 - `BaseMarketDataProvider` supplies ticks/status; `MarketDataRouter` owns
@@ -227,11 +228,12 @@ Policy changes do not retroactively recalculate accepted trades.
 
 ## Public usage sketch and staged verification
 
-Configuration is available without a runtime facade. See the
-[executable C++17 example](../examples/simulator_api_contract_example.cpp).
+Configuration is available independently. For binding and execution see the
+[executable C++17 example](../examples/simulator_platform_example.cpp).
 
 ```cpp
 optionx::platforms::simulator::Config config;
+config.identity = {"offline", 17, "scenario-1"};
 config.account.account_id = "paper-1";
 config.account.currency = optionx::CurrencyType::USD;
 config.account.money_decimals = 2;

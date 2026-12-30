@@ -162,12 +162,15 @@ private:
         if (negative) units = -units;
         return static_cast<double>(units) / scale() == value ? std::optional<std::int64_t>(units) : std::nullopt;
     }
+public:
+    /// \brief Checked projection of a native ledger amount or policy limit.
     std::optional<double> decimal(std::int64_t units) const {
         if (units < -max_units || units > max_units) return std::nullopt;
         const auto value = static_cast<double>(units) / scale();
         const auto checked = minor(value);
         return checked && *checked == units ? std::optional<double>(value) : std::nullopt;
     }
+private:
     static std::optional<double> quote_price(const SimulatorTick& quote) {
         if (quote.price_units <= 0 || quote.price_decimals > 8) return std::nullopt;
         double divisor = 1;
