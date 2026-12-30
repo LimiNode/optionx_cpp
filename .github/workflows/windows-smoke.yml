@@ -145,6 +145,8 @@ jobs:
           protocol_v1_bridge_test
           bridge_umbrella_include_test
           bridge_host_test
+          utils_task_manager_test
+          telegram_dto_test
           telegram_signal_parser_test
           telegram_signal_bridge_test
           telegram_worker_source_test
@@ -226,7 +228,12 @@ jobs:
           .\build-windows\Debug\protocol_v1_bridge_test.exe --gtest_brief=1
           .\build-windows\Debug\bridge_umbrella_include_test.exe --gtest_brief=1
           .\build-windows\Debug\bridge_host_test.exe --gtest_brief=1
+          .\build-windows\Debug\utils_task_manager_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-windows\Debug\telegram_dto_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\telegram_signal_parser_test.exe --gtest_brief=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\build-windows\Debug\telegram_signal_bridge_test.exe --gtest_brief=1
           .\build-windows\Debug\telegram_worker_source_test.exe --gtest_brief=1
           .\build-windows\Debug\trading_view_bridge_test.exe --gtest_brief=1

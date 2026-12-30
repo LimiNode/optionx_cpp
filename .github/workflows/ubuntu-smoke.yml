@@ -105,11 +105,15 @@ jobs:
       - name: Run trading_view_bridge_test
         run: ./build-linux/trading_view_bridge_test --gtest_brief=1
 
-      - name: Build Telegram parser and bridge tests
-        run: cmake --build build-linux --target telegram_signal_parser_test telegram_signal_bridge_test telegram_worker_source_test -j
+      - name: Build task manager and Telegram tests
+        run: >
+          cmake --build build-linux --target utils_task_manager_test telegram_dto_test
+          telegram_signal_parser_test telegram_signal_bridge_test telegram_worker_source_test -j
 
-      - name: Run Telegram parser and bridge tests
+      - name: Run task manager and Telegram tests
         run: |
+          ./build-linux/utils_task_manager_test --gtest_brief=1
+          ./build-linux/telegram_dto_test --gtest_brief=1
           ./build-linux/telegram_signal_parser_test --gtest_brief=1
           ./build-linux/telegram_signal_bridge_test --gtest_brief=1
           ./build-linux/telegram_worker_source_test --gtest_brief=1
