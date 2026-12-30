@@ -32,6 +32,11 @@ jobs:
       - name: Configure
         run: cmake -S . -B build-linux -DOPTIONX_BUILD_DEPS=ON -DOPTIONX_BUILD_TESTS=ON -DOPTIONX_BUILD_EXAMPLES=ON
 
+      - name: Check platform configuration without connecting
+        run: |
+          cmake --build build-linux --target platform_config_test -j2
+          ./build-linux/platform_config_test --gtest_brief=1
+
       - name: Build lifecycle stack test and example
         run: cmake --build build-linux --target lifecycle_stack_test lifecycle_stack_example -j
 

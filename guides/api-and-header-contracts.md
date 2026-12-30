@@ -155,7 +155,22 @@ not automatically a standalone include target.
 
 Основные public entry points:
 
-- `configure_auth(std::unique_ptr<IAuthData>)`
+- `configure(std::unique_ptr<IEndpointConfig>)` accepts a matching
+  `IPlatformConfig`. Ownership transfers even on rejection. Acceptance does
+  not imply connectivity or successful authentication. `platform_type()`
+  identifies a family, not a configured account. Check the concrete type in
+  the protected `configure_platform` hook for non-authenticated endpoints.
+- `configure_auth(std::unique_ptr<IAuthData>)` remains the broker-specific
+  compatibility path. `platforms::intrade_bar::Config` and `AuthData` are the
+  same class. Authentication callbacks stay on `IAuthData`; cloning does not
+  copy them. `platforms::simulator::Config` from `simulator.hpp` has ordinary
+  account, execution and policy settings, no credentials or auth events.
+  The offline [configuration test](../tests/platform_config_test.cpp) uses a
+  test endpoint, not a new running platform.
+- Default `BaseTradingApi::on_trade_id` and `on_trade_result` callback slots
+  belong to the endpoint instance. Configure on the owner before concurrent
+  use. Captured state must outlive delivery. Intrade Bar retains its existing
+  component-owned implementations.
 - `connect(callback)` / `disconnect(callback)`
 - `place_trade(std::unique_ptr<TradeRequest>)`
 - `fetch_trade_result(TradeResultQuery, trade_result_callback_t)`
