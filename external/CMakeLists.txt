@@ -48,22 +48,13 @@ install_headers_to_include(openssl ${CMAKE_CURRENT_LIST_DIR}/openssl-win64-v3.5.
 install_static_libs_to_lib(${CMAKE_CURRENT_LIST_DIR}/openssl-win64-v3.5.8/lib/VC/x64/MD)
 install_runtime_dlls_to_bin(${CMAKE_CURRENT_LIST_DIR}/openssl-win64-v3.5.8/bin)
 
-# curl
-install_headers_to_include(curl ${CMAKE_CURRENT_LIST_DIR}/curl-8.22.0_1-win64-mingw/include/curl)
-
-file(GLOB CURL_STATIC_LIBS "${CMAKE_CURRENT_LIST_DIR}/curl-8.22.0_1-win64-mingw/lib/*.a")
-# Удаляем libssl.a и libcrypto.a
-list(FILTER CURL_STATIC_LIBS EXCLUDE REGEX ".*libssl.a$")
-list(FILTER CURL_STATIC_LIBS EXCLUDE REGEX ".*libcrypto.a$")
-install_lib_files_to_lib(${CURL_STATIC_LIBS})
-# install_static_libs_to_lib(${CMAKE_CURRENT_LIST_DIR}/curl-8.22.0_1-win64-mingw/lib)
-install_runtime_dlls_to_bin(${CMAKE_CURRENT_LIST_DIR}/curl-8.22.0_1-win64-mingw/bin)
-set(CURL_CA_BUNDLE "${CMAKE_CURRENT_LIST_DIR}/curl-8.22.0_1-win64-mingw/bin/curl-ca-bundle.crt")
-if(EXISTS "${CURL_CA_BUNDLE}")
-    file(COPY
-        "${CURL_CA_BUNDLE}"
-        DESTINATION ${OPTIONX_DEPS_OUTPUT_DIR}/bin
-    )
+# Match Kurlyk's shared x64 fallback. The other headers and static archives
+# are private to curl (notably LibreSSL), not providers for WSS or OpenSSL.
+if(NOT TARGET CURL::libcurl)
+    set(curl_dir "${CMAKE_CURRENT_LIST_DIR}/curl-8.24.0_1-win64-mingw")
+    file(COPY "${curl_dir}/include/curl" DESTINATION "${OPTIONX_DEPS_OUTPUT_DIR}/include")
+    file(COPY "${curl_dir}/lib/libcurl.dll.a" DESTINATION "${OPTIONX_DEPS_OUTPUT_DIR}/lib")
+    file(COPY "${curl_dir}/bin/libcurl-x64.dll" DESTINATION "${OPTIONX_DEPS_OUTPUT_DIR}/bin")
 endif()
 else()
     # Non-Windows builds use system OpenSSL/CURL targets from the root
@@ -84,8 +75,8 @@ install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/time-shield
 install_headers_to_include(logit_cpp       ${CMAKE_CURRENT_LIST_DIR}/log-it-cpp/include/logit_cpp)
 install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/asio/asio/include)
 install_headers_to_include(nlohmann        ${CMAKE_CURRENT_LIST_DIR}/json/include/nlohmann)
-install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/Simple-Web-Server)
-install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/Simple-WebSocket-Server)
+include(${EXTERNAL_CMAKE_DIR}/install-simpleweb.cmake)
+optionx_stage_simpleweb("${OPTIONX_DEPS_OUTPUT_DIR}/include")
 install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/kurlyk/include)
 install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/mdbx-containers/include)
 install_headers_to_include("."             ${CMAKE_CURRENT_LIST_DIR}/SimpleNamedPipe/include)

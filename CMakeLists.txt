@@ -100,7 +100,7 @@ function(optionx_get_network_link_libraries out_var)
     elseif(NOT WIN32)
         find_package(CURL REQUIRED)
         list(APPEND network_libs CURL::libcurl)
-    elseif(MSVC AND OPTIONX_DEPS_OUTPUT_DIR AND
+    elseif(OPTIONX_DEPS_OUTPUT_DIR AND
            EXISTS "${OPTIONX_DEPS_OUTPUT_DIR}/lib/libcurl.dll.a")
         list(APPEND network_libs "${OPTIONX_DEPS_OUTPUT_DIR}/lib/libcurl.dll.a")
     elseif(NOT MSVC)
@@ -158,7 +158,6 @@ add_library(optionx_cpp::optionx_cpp ALIAS optionx_cpp)
 target_include_directories(optionx_cpp INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/uni-algo/include>
     $<INSTALL_INTERFACE:include>
 )
@@ -185,6 +184,13 @@ if(OPTIONX_DEPS_OUTPUT_DIR)
     target_link_directories(optionx_cpp INTERFACE
         $<BUILD_INTERFACE:${OPTIONX_DEPS_OUTPUT_DIR}/lib>
         $<BUILD_INTERFACE:${OPTIONX_DEPS_OUTPUT_DIR}/bin>
+    )
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server/server_http.hpp" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-WebSocket-Server/server_ws.hpp")
+    include(external/cmake/install-simpleweb.cmake)
+    optionx_stage_simpleweb("${CMAKE_CURRENT_BINARY_DIR}/simpleweb")
+    target_include_directories(optionx_cpp INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/simpleweb>
     )
 endif()
 
@@ -590,7 +596,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(tradingview_extension_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(tradingview_extension_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -676,7 +681,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(bot_binary_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(bot_binary_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -983,7 +987,6 @@ if(OPTIONX_BUILD_EXAMPLES)
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
     )
 
     target_link_directories(protocol_v1_bridge_smoke PRIVATE ${EXAMPLE_LIBRARY_DIRS})
@@ -1036,7 +1039,6 @@ if(OPTIONX_BUILD_EXAMPLES)
     target_include_directories(protocol_v1_named_pipe_bridge_smoke PRIVATE
         ${EXAMPLE_INCLUDE_DIRS}
         ${EXAMPLE_DEPS_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
     )
 
@@ -1099,7 +1101,6 @@ if(OPTIONX_BUILD_TESTS)
         ${OPTIONX_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/external/SimpleNamedPipe/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
         ${CMAKE_CURRENT_SOURCE_DIR}/external/time-shield-cpp/include
     )
 
@@ -1324,9 +1325,7 @@ if(OPTIONX_BUILD_TESTS)
         target_sources(header_only_odr_test PRIVATE tests/header_only_odr_companion.cc)
     endif()
 
-    if(TARGET intrade_bar_api_response_test)
-        target_include_directories(intrade_bar_api_response_test PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/external/Simple-Web-Server
-        )
+    if(WIN32 AND OPTIONX_BUILD_DEPS AND NOT TARGET CURL::libcurl)
+        target_compile_definitions(network_transport_test PRIVATE OPTIONX_TEST_BUNDLED_CURL)
     endif()
 endif()

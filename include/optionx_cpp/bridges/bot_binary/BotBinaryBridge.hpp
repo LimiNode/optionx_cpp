@@ -184,7 +184,7 @@ namespace optionx::bridges::bot_binary {
             std::shared_ptr<HttpServer> http_server;
             if (config->enable_http) {
                 http_server = std::make_shared<HttpServer>();
-                http_server->config.address = config->address;
+                http_server->config.address = optionx::bridges::detail::bridge_bind_address(config->address);
                 http_server->config.port = config->port;
                 http_server->config.thread_pool_size = 1;
                 configure_routes(http_server, config);

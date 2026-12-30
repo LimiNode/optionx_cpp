@@ -321,6 +321,10 @@ TEST(BridgeProtocolServerConfig, RoundTripsAndValidates) {
     unsafe.allow_unauthenticated_local = true;
     EXPECT_TRUE(unsafe.validate().first);
 
+    unsafe.address = "localhost";
+    EXPECT_TRUE(unsafe.validate().first);
+    unsafe.address = "127.invalid";
+    EXPECT_FALSE(unsafe.validate().first);
     unsafe.address = "0.0.0.0";
     EXPECT_FALSE(unsafe.validate().first);
 
