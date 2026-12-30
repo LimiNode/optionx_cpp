@@ -3015,6 +3015,145 @@ TEST(BridgeProtocolServerBridge, ReentrantLifecycleFromHttpWorkerDuringShutdownD
     bridge.shutdown();
 }
 
+TEST(BridgeProtocolServerBridge, OwnerWaitsForHttpShutdownRequestedDuringStartup) {
+    namespace proto = optionx::bridges::protocol_v1;
+    auto config = test_config();
+    config.enable_websocket = false;
+    std::promise<void> starting;
+    std::promise<void> finish_start;
+    std::promise<void> requested;
+    std::promise<void> release;
+    auto start_gate = finish_start.get_future();
+    auto reply_gate = release.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.before_running = [&] {
+        starting.set_value();
+        start_gate.wait_for(std::chrono::seconds(5));
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    bridge.on_signal_id() = [] { return optionx::SignalId{97}; };
+    bridge.on_trade_signal() = [&](std::unique_ptr<optionx::TradeSignal>) {
+        bridge.shutdown();
+        requested.set_value();
+        reply_gate.wait_for(std::chrono::seconds(5));
+    };
+    auto startup = std::async(std::launch::async, [&] { bridge.run(); });
+    ASSERT_EQ(starting.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    auto client = std::async(std::launch::async, [&] {
+        return post_json(config, bridge.bound_http_port(),
+            trade_command("owner-stop", "idem-owner-stop"), 5);
+    });
+    ASSERT_EQ(requested.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    std::promise<void> stopping;
+    auto owner = std::async(std::launch::async, [&] {
+        stopping.set_value();
+        bridge.shutdown();
+    });
+    stopping.get_future().wait();
+    EXPECT_EQ(owner.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    release.set_value();
+    owner.get();
+    finish_start.set_value();
+    startup.get();
+    EXPECT_EQ(bridge.bound_http_port(), 0);
+    const auto response = client.get();
+    EXPECT_EQ(response.at("result").at("status"), "accepted");
+}
+
+TEST(BridgeProtocolServerBridge, ShutdownReplyTimeoutDoesNotReleaseNextGeneration) {
+    namespace proto = optionx::bridges::protocol_v1;
+    auto config = test_config();
+    config.enable_websocket = false;
+    std::promise<std::function<void()>> completions[2];
+    std::promise<void> stopped[2];
+    std::atomic<int> stop_count{0};
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            const auto index = stop_count.fetch_add(1);
+            if (index < 2) stopped[index].set_value();
+        }
+    };
+    bridge.on_signal_id() = [] { return optionx::SignalId{95}; };
+    bridge.on_trade_signal() = [&](std::unique_ptr<optionx::TradeSignal>) { bridge.shutdown(); };
+    std::function<void()> late;
+    for (int i = 0; i < 2; ++i) {
+        proto::BridgeProtocolServerBridge::TestHooks hooks;
+        hooks.defer_reply_completion = [&, i](std::function<void()> done) {
+            completions[i].set_value(std::move(done));
+        };
+        bridge.set_test_hooks(std::move(hooks));
+        auto completion = completions[i].get_future();
+        auto stop = stopped[i].get_future();
+        bridge.run();
+        ASSERT_TRUE(wait_for_http_port(bridge));
+        const auto response = post_json(config, bridge.bound_http_port(),
+            trade_command("reply-timeout", "idem-reply-timeout"), 3);
+        ASSERT_EQ(response.at("result").at("status"), "accepted");
+        ASSERT_EQ(completion.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        EXPECT_EQ(bridge.pending_shutdown_replies_for_test(), 1u);
+        if (i == 0) {
+            late = completion.get();
+            EXPECT_EQ(stop.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+        } else {
+            late();
+            EXPECT_EQ(bridge.pending_shutdown_replies_for_test(), 1u);
+            completion.get()();
+        }
+        EXPECT_EQ(stop.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        bridge.shutdown();
+        EXPECT_EQ(bridge.pending_shutdown_replies_for_test(), 0u);
+    }
+    EXPECT_EQ(stop_count.load(), 2);
+}
+
+TEST(BridgeProtocolServerBridge, DisconnectedHttpPeerDoesNotBlockCallbackShutdown) {
+    namespace proto = optionx::bridges::protocol_v1;
+    auto config = test_config();
+    config.enable_websocket = false;
+    std::promise<void> entered;
+    std::promise<void> disconnected;
+    std::promise<void> sent;
+    auto released = disconnected.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.defer_reply_completion = [&](std::function<void()> done) {
+        done();
+        sent.set_value();
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    bridge.on_signal_id() = [] { return optionx::SignalId{96}; };
+    bridge.on_trade_signal() = [&](std::unique_ptr<optionx::TradeSignal>) {
+        bridge.shutdown();
+        entered.set_value();
+        released.wait_for(std::chrono::seconds(5));
+    };
+    bridge.run();
+    ASSERT_TRUE(wait_for_http_port(bridge));
+    asio::io_context context;
+    asio::ip::tcp::socket peer(context);
+    peer.connect({asio::ip::address_v4::loopback(), bridge.bound_http_port()});
+    const auto body = trade_command("disconnect", "idem-disconnect").dump();
+    const auto request = "POST " + config.command_path + " HTTP/1.1\r\nHost: localhost\r\n"
+        "Content-Type: application/json\r\nX-OptionX-Secret: " + config.secret +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    asio::write(peer, asio::buffer(request));
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    peer.set_option(asio::socket_base::linger(true, 0));
+    peer.close();
+    disconnected.set_value();
+    EXPECT_EQ(sent.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    bridge.shutdown();
+    EXPECT_EQ(bridge.pending_shutdown_replies_for_test(), 0u);
+    bridge.run();
+    EXPECT_TRUE(wait_for_http_port(bridge));
+    bridge.shutdown();
+}
+
 TEST(BridgeProtocolServerBridge, ShutdownInitiatedByHttpWorkerDoesNotDeadlock) {
     namespace proto = optionx::bridges::protocol_v1;
 
