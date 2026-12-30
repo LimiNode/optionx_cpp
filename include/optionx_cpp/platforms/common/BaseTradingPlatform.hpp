@@ -38,15 +38,12 @@ namespace optionx::platforms {
 
         /// \brief Configures the endpoint with a supported platform configuration DTO.
         /// \param config Endpoint configuration object.
-        /// \return True if the configuration was accepted; false otherwise.
+        /// \return Acceptance only, not a connection or authentication result.
         bool configure(std::unique_ptr<IEndpointConfig> config) override {
-            if (!config) return false;
-
-            auto* auth_data = dynamic_cast<IAuthData*>(config.get());
-            if (!auth_data) return false;
-
+            auto* platform_config = dynamic_cast<IPlatformConfig*>(config.get());
+            if (!platform_config || platform_config->platform_type() != platform_type()) return false;
             config.release();
-            return configure_auth(std::unique_ptr<IAuthData>(auth_data));
+            return configure_platform(std::unique_ptr<IPlatformConfig>(platform_config));
         }
 
         /// \brief Sets the authorization data for the platform.
@@ -282,6 +279,15 @@ namespace optionx::platforms {
         virtual PlatformType platform_type() const = 0;
 
     protected:
+        /// \brief Authenticated endpoints keep the existing asynchronous event path.
+        /// Offline platforms override this hook and check their concrete config type.
+        virtual bool configure_platform(std::unique_ptr<IPlatformConfig> config) {
+            auto* auth_data = dynamic_cast<IAuthData*>(config.get());
+            if (!auth_data) return false;
+            config.release();
+            return configure_auth(std::unique_ptr<IAuthData>(auth_data));
+        }
+
         std::shared_ptr<BaseAccountInfoData> m_account_info;
         components::AccountInfoProvider         m_account_provider;
         utils::EventBus                      m_event_bus;

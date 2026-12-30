@@ -32,6 +32,11 @@ jobs:
       - name: Configure
         run: cmake -S . -B build-linux -DOPTIONX_BUILD_DEPS=ON -DOPTIONX_BUILD_TESTS=ON -DOPTIONX_BUILD_EXAMPLES=ON
 
+      - name: Check platform configuration without connecting
+        run: |
+          cmake --build build-linux --target platform_config_test -j2
+          ./build-linux/platform_config_test --gtest_brief=1
+
       - name: Build lifecycle stack test and example
         run: cmake --build build-linux --target lifecycle_stack_test lifecycle_stack_example -j
 
@@ -50,7 +55,9 @@ jobs:
         run: >
           cmake --build build-linux --target simulator_core_test
           simulator_core_consumer_test simulator_core_example simulator_policy_benchmark
-          simulator_market_data_test simulator_market_data_consumer_test simulator_execution_benchmark -j
+          simulator_market_data_test simulator_market_data_consumer_test simulator_execution_benchmark
+          simulator_api_contract_test simulator_api_consumer_test simulator_api_contract_example
+          simulator_data_consumer_test -j
 
       - name: Run offline simulator core, C++17 consumer and examples
         run: |
@@ -61,12 +68,18 @@ jobs:
           ./build-linux/simulator_market_data_test --gtest_brief=1
           ./build-linux/simulator_market_data_consumer_test
           ./build-linux/simulator_execution_benchmark
+          ./build-linux/simulator_api_contract_test --gtest_brief=1
+          ./build-linux/simulator_api_consumer_test
+          ./build-linux/simulator_data_consumer_test
+          ./build-linux/simulator_api_contract_example
 
-      - name: Build trade_record_db_test
-        run: cmake --build build-linux --target trade_record_db_test -j
-
-      - name: Run trade_record_db_test
-        run: ./build-linux/trade_record_db_test --gtest_brief=1
+      - name: Build and run trade history regressions
+        run: |
+          for test in trade_record_db_test trade_record_stats_test trade_record_storage_test \
+                      trade_id_test signal_record_db_test history_migration_test trade_history_consumer_test; do
+            cmake --build build-linux --target "$test" -j2
+            "./build-linux/$test" --gtest_brief=1
+          done
 
       - name: Build legacy_trading_bridge_test
         run: cmake --build build-linux --target legacy_trading_bridge_test -j
@@ -92,11 +105,15 @@ jobs:
       - name: Run trading_view_bridge_test
         run: ./build-linux/trading_view_bridge_test --gtest_brief=1
 
-      - name: Build Telegram parser and bridge tests
-        run: cmake --build build-linux --target telegram_signal_parser_test telegram_signal_bridge_test telegram_worker_source_test -j
+      - name: Build task manager and Telegram tests
+        run: >
+          cmake --build build-linux --target utils_task_manager_test telegram_dto_test
+          telegram_signal_parser_test telegram_signal_bridge_test telegram_worker_source_test -j
 
-      - name: Run Telegram parser and bridge tests
+      - name: Run task manager and Telegram tests
         run: |
+          ./build-linux/utils_task_manager_test --gtest_brief=1
+          ./build-linux/telegram_dto_test --gtest_brief=1
           ./build-linux/telegram_signal_parser_test --gtest_brief=1
           ./build-linux/telegram_signal_bridge_test --gtest_brief=1
           ./build-linux/telegram_worker_source_test --gtest_brief=1
@@ -312,11 +329,13 @@ jobs:
       - name: Run trade_manager_test
         run: ./build-linux/trade_manager_test --gtest_brief=1
 
-      - name: Build intrade_bar_api_response_test
-        run: cmake --build build-linux --target intrade_bar_api_response_test -j
+      - name: Build HTTP and WebSocket transport tests
+        run: cmake --build build-linux --target intrade_bar_api_response_test network_transport_test -j
 
-      - name: Run intrade_bar_api_response_test
-        run: ./build-linux/intrade_bar_api_response_test --gtest_brief=1
+      - name: Run HTTP and WebSocket transport tests
+        run: |
+          ./build-linux/network_transport_test --gtest_brief=1
+          ./build-linux/intrade_bar_api_response_test --gtest_brief=1
 
       - name: Configure submodule consumer
         run: cmake -S tests/cmake/submodule_consumer -B build-submodule-consumer

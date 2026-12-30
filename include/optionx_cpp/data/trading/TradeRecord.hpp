@@ -14,7 +14,7 @@ namespace optionx {
     class TradeRecord {
     public:
         // Storage identity
-        std::uint32_t trade_id = 0;           ///< Linear persistent trade ID; 0 means "not assigned".
+        TradeId trade_id = 0;           ///< Linear persistent trade ID; 0 means "not assigned".
         SignalId signal_id = 0;               ///< Persistent signal ID; 0 means "not attached to a signal".
         BridgeId bridge_id = 0;               ///< Source bridge ID; 0 means "not attached to a bridge".
         std::int64_t unique_id = 0;          ///< User-defined request/signal correlation ID; 0 means "not assigned".
@@ -443,12 +443,12 @@ namespace optionx {
             }
 
             const auto version = reader.read<std::uint16_t>();
-            if (version != kBinaryVersion) {
+            if (version != 1 && version != kBinaryVersion) {
                 throw std::runtime_error("TradeRecord::from_bytes: unsupported version");
             }
 
             TradeRecord record;
-            record.trade_id = reader.read<std::uint32_t>();
+            record.trade_id = version == 1 ? reader.read<std::uint32_t>() : reader.read<TradeId>();
             record.signal_id = reader.read<std::uint32_t>();
             record.bridge_id = reader.read<std::uint32_t>();
             record.unique_id = reader.read<std::int64_t>();
@@ -510,7 +510,7 @@ namespace optionx {
 
     private:
         static constexpr std::uint32_t kBinaryMagic = 0x5254584fU; // "OXTR" on little-endian hosts.
-        static constexpr std::uint16_t kBinaryVersion = 1;
+        static constexpr std::uint16_t kBinaryVersion = 2;
 
         template<typename T>
         static bool same_known(T lhs, T rhs, T unknown) noexcept {

@@ -477,7 +477,7 @@ namespace optionx {
         CHECK_ERROR,        ///< Error checking status
         WIN,                ///< Trade won
         LOSS,               ///< Trade lost
-        STANDOFF,           ///< No clear outcome
+        STANDOFF,           ///< Draw at expiration, settled under the broker's contract.
         REFUND,             ///< Trade refunded
         CANCELED_TRADE      ///< Trade canceled
     };

@@ -166,8 +166,9 @@ namespace optionx::bridges::protocol_v1 {
 
         /// \brief Validates configuration.
         std::pair<bool, std::string> validate() const override {
-            if (address.empty()) {
-                return {false, "Bridge Protocol v1 server address is empty."};
+            const auto bind_address = optionx::bridges::detail::bridge_bind_address(address);
+            if (bind_address.empty()) {
+                return {false, "Bridge Protocol v1 server requires an IP address or localhost."};
             }
             if (!enable_http && !enable_websocket) {
                 return {false, "Bridge Protocol v1 server must enable HTTP, WebSocket, or both."};
@@ -230,10 +231,7 @@ namespace optionx::bridges::protocol_v1 {
                 return {false, "Bridge Protocol v1 server_instance_id must not be empty."};
             }
             const auto is_loopback =
-                address == "127.0.0.1" ||
-                address == "localhost" ||
-                address == "::1" ||
-                address.rfind("127.", 0) == 0;
+                bind_address == "::1" || bind_address.rfind("127.", 0) == 0;
             if (secret.empty() && !allow_unauthenticated_local) {
                 return {
                     false,

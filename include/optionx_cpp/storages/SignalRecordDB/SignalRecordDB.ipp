@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <limits>
 #include <utility>
 
@@ -157,7 +158,7 @@ namespace optionx::storage {
         }
     }
 
-    inline SignalRecordDBReadResult SignalRecordDB::find_by_trade_id(std::uint32_t trade_id) const {
+    inline SignalRecordDBReadResult SignalRecordDB::find_by_trade_id(TradeId trade_id) const {
         std::lock_guard<std::mutex> lock(m_db_mutex);
         try {
             return find_by_trade_id_no_lock(trade_id);
@@ -308,7 +309,7 @@ namespace optionx::storage {
     }
 
     inline SignalRecordDBStatus SignalRecordDB::enqueue_find_by_trade_id(
-            std::uint32_t trade_id,
+            TradeId trade_id,
             read_callback_t callback) {
         return enqueue_command([this, trade_id, callback = std::move(callback)]() mutable {
             auto result = find_by_trade_id(trade_id);
@@ -436,13 +437,11 @@ namespace optionx::storage {
                 m_signal_id_index_table_name);
             m_trade_id_index = std::make_unique<trade_id_index_table_t>(m_connection, m_trade_id_index_table_name);
             m_meta = std::make_unique<meta_table_t>(m_connection, m_meta_table_name);
+            auto txn = m_connection->transaction(m_read_only
+                ? mdbxc::TransactionMode::READ_ONLY : mdbxc::TransactionMode::WRITABLE);
+            init_meta_no_lock(txn.handle());
+            txn.commit();
             m_open = true;
-
-            if (!m_read_only) {
-                auto txn = m_connection->transaction(mdbxc::TransactionMode::WRITABLE);
-                init_meta_no_lock(txn.handle());
-                txn.commit();
-            }
         } catch (const mdbxc::MdbxException& ex) {
             LOGIT_PRINT_ERROR("SignalRecordDB connection error: ", ex);
             close_storage_no_lock();
@@ -458,18 +457,22 @@ namespace optionx::storage {
     }
 
     inline void SignalRecordDB::init_meta_no_lock(MDBX_txn* txn) {
-        auto meta = m_meta->get_or(SignalRecordDBMeta{}, txn);
-        if (meta.db_version == 0) {
-            meta.db_version = 1;
+        SignalRecordDBMeta meta;
+        if (m_meta->try_get(meta, txn)) {
+            if (meta.db_version != SignalRecordDBMeta{}.db_version) {
+                throw std::runtime_error("Unsupported SignalRecordDB schema; migrate v1 offline");
+            }
+            return;
         }
-        if (meta.next_signal_id == 0) {
-            meta.next_signal_id = 1;
+        if (m_read_only || !m_records->empty(txn) || !m_signal_id_index->empty(txn) ||
+            !m_trade_id_index->empty(txn)) {
+            throw std::runtime_error("Missing SignalRecordDB metadata");
         }
         m_meta->set(meta, txn);
     }
 
     inline void SignalRecordDB::update_last_update_no_lock(MDBX_txn* txn) {
-        auto meta = m_meta->get_or(SignalRecordDBMeta{}, txn);
+        auto meta = m_meta->get(txn);
         meta.last_update_ms = time_shield::timestamp_ms();
         m_meta->set(meta, txn);
     }
@@ -497,7 +500,7 @@ namespace optionx::storage {
     }
 
     inline std::uint32_t SignalRecordDB::reserve_signal_id_no_lock(MDBX_txn* txn) {
-        auto meta = m_meta->get_or(SignalRecordDBMeta{}, txn);
+        auto meta = m_meta->get(txn);
         auto candidate = meta.next_signal_id;
         if (candidate == 0) candidate = 1;
 
@@ -524,7 +527,7 @@ namespace optionx::storage {
         constexpr auto max_uint32 = std::numeric_limits<std::uint32_t>::max();
         if (used_signal_id == 0) return;
 
-        auto meta = m_meta->get_or(SignalRecordDBMeta{}, txn);
+        auto meta = m_meta->get(txn);
         if (meta.next_signal_id == 0) meta.next_signal_id = 1;
         const auto next = meta.next_signal_id;
         if (next <= used_signal_id) {
@@ -811,7 +814,7 @@ namespace optionx::storage {
         return result;
     }
 
-    inline SignalRecordDBReadResult SignalRecordDB::find_by_trade_id_no_lock(std::uint32_t trade_id) const {
+    inline SignalRecordDBReadResult SignalRecordDB::find_by_trade_id_no_lock(TradeId trade_id) const {
         if (!is_open_no_lock()) {
             return signal_detail::read_error(SignalRecordDBStatus::NOT_OPEN, "SignalRecordDB is not open");
         }

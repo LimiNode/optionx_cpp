@@ -19,7 +19,9 @@
 #include <optionx_cpp/trading_system_platform.hpp> // Offline platform-owner integration.
 #include <optionx_cpp/market_data.hpp>
 #include <optionx_cpp/platforms.hpp>
+#include <optionx_cpp/data/simulator.hpp>
 #include <optionx_cpp/simulator_policy.hpp>
+#include <optionx_cpp/platforms/SimulatorPlatform.hpp>
 #include <optionx_cpp/simulator.hpp>
 #include <optionx_cpp/simulator_market_data.hpp>
 #include <optionx_cpp/platforms/IntradeBarPlatform.hpp>
@@ -49,6 +51,21 @@
 - Public aggregate headers (`optionx.hpp`, `data.hpp`, `trading_system.hpp`,
   `market_data.hpp`, `platforms.hpp`, `storages.hpp`, `components.hpp`,
   `utils.hpp`, `bridges.hpp`, `simulator_policy.hpp`) задают публичные точки подключения.
+- `data/simulator.hpp` owns the simulator DTOs under `optionx`, including
+  source plans, policy, account settings and quote evidence. It imports the
+  opaque Router IDs, not the Router runtime. `data.hpp` also exposes the DTOs.
+  `MarketPriceType::REFERENCE` is a new distinct value after LAST. Selected
+  simulator sources still accept only BID, ASK, MID or REFERENCE. Identity
+  strings use stable SIM-3 codes 0/1/2/3, **not** enum ordinals. The old
+  `SimulatorPriceSide` spelling aliases the common enum; do not cast legacy
+  integer codes directly.
+- `platforms/SimulatorPlatform.hpp` is a supported **configuration** entry
+  point, included by `platforms.hpp`; no runtime class is shipped here.
+  Implementation classes including the compiled policy, fixture, core,
+  quote book, binding and SIM-4A mapper live in `platforms::simulator`.
+  The former names in `platforms` refer to the same types. The compiled
+  snapshot has qualified friend access to private validated resolution;
+  that cross-namespace friend requires its forward declaration.
 - `simulator_policy.hpp` is the lightweight public entry for the pure
   `SimulatorPolicy` resolver. `platforms.hpp` also exposes it, but pulls in
   platform/network dependencies. The leaf under `platforms/SimulatorPlatform/`
@@ -59,6 +76,10 @@
 - `simulator_market_data.hpp` owns the complete SIM-3 include closure: existing
   market-data aggregate, simulator core and scoped binding/quote-book leaves.
   Use this supported aggregate, not the internal SimulatorPlatform leaves.
+- `simulator_api.hpp` is the opt-in SIM-4A identity/DTO prototype aggregate.
+  It prepares existing trading DTOs and simulator core before the internal
+  mapper leaf. It is not the public SimulatorPlatform runtime. See the
+  [SIM-4A contract](simulator-api-contract.md); `simulator.hpp` remains offline.
 - `trading_system.hpp` is the single public entry point for the complete
   trading-system domain. It includes the domain contracts, trading-specific
   MDBX storage, and execution recovery. Consumers that need only the pure
@@ -151,7 +172,22 @@ not automatically a standalone include target.
 
 Основные public entry points:
 
-- `configure_auth(std::unique_ptr<IAuthData>)`
+- `configure(std::unique_ptr<IEndpointConfig>)` accepts a matching
+  `IPlatformConfig`. Ownership transfers even on rejection. Acceptance does
+  not imply connectivity or successful authentication. `platform_type()`
+  identifies a family, not a configured account. Check the concrete type in
+  the protected `configure_platform` hook for non-authenticated endpoints.
+- `configure_auth(std::unique_ptr<IAuthData>)` remains the broker-specific
+  compatibility path. `platforms::intrade_bar::Config` and `AuthData` are the
+  same class. Authentication callbacks stay on `IAuthData`; cloning does not
+  copy them. `platforms::simulator::Config` from `simulator.hpp` has ordinary
+  account, execution and policy settings, no credentials or auth events.
+  The offline [configuration test](../tests/platform_config_test.cpp) uses a
+  test endpoint, not a new running platform.
+- Default `BaseTradingApi::on_trade_id` and `on_trade_result` callback slots
+  belong to the endpoint instance. Configure on the owner before concurrent
+  use. Captured state must outlive delivery. Intrade Bar retains its existing
+  component-owned implementations.
 - `connect(callback)` / `disconnect(callback)`
 - `place_trade(std::unique_ptr<TradeRequest>)`
 - `fetch_trade_result(TradeResultQuery, trade_result_callback_t)`
@@ -651,13 +687,34 @@ Range rules:
 classic options это фиксированное `TradeRequest::expiry_time`, известное до
 открытия сделки. Для sprint options close time зависит от фактического
 `open_date`, поэтому обычно становится известным после открытия как
-`open_date + duration`.
+`open_date + duration`. При проверке устаревшего статуса CLASSIC известный
+`close_date` имеет приоритет; длительность используется только при его отсутствии.
 
-Trade statistics ordering:
+Trade statistics ([queries, valuation and migration](history-statistics.md)):
 
+- `TradeRecordDB::get_stats(query)` takes a `TradeStatsQuery`. Share
+  `selection` with `find_records`, never the page offset or limit. Check
+  `ok()` before reading `stats`. Independent groups are not a cross join.
+  The default is counts and profit without charts or time arrays.
+- `TradeStatsCalculator::summarize(rows, query)` is the standalone
+  equivalent. `calc(rows, config, selection)` retains full reports, as does
+  `TradeMetaStatsCalculator::calc` per group. Calendar fields are vectors:
+  request their dimension before indexing them in compact reports.
+
+- `include_non_terminal` includes pending rows in counts and the result-rate
+  denominator only. `include_errors` independently includes failed/cancelled
+  rows and allows them to break outcome streaks. Neither creates cash flows.
+- A selected monetary population needs one currency or an explicit converter.
+  The full calculator throws `std::invalid_argument` for mixed native money,
+  missing/non-positive/non-finite required rates, or non-finite valuations.
+  Use the rate matrix (direct or inverse), a timestamp-aware converter or
+  filter to one currency. No implicit one-to-one valuation.
 - Realized monetary curves are event-based. Synthetic equity/profit aggregates
   `profit` by result timestamp, and sweep-line free-funds aggregates all
   open/close deltas with the same timestamp before drawdown is updated.
+  A close without a recorded open has no stake to release. New portfolio
+  capital raises the baseline and the peak. Tied snapshots of one account
+  take the last decision using the outcome tie breakers below.
 - `TradeSeriesStats` uses a separate outcome event stream. Series are ordered
   by result timestamp (`close_date`, then `open_date`, then automatic fallback).
   If several outcomes have the same result timestamp, their tie breaker is the
@@ -668,10 +725,10 @@ Trade statistics ordering:
 
 Trade ID and result merge contract:
 
-- `trade_id` is a 32-bit linear persistent identity. `0` means "not assigned".
-  `TradeRecordDB` stores this value in the low 32 bits of its composite key;
-  the high 32 bits store biased unix minutes. Do not convert the DB key itself
-  to a plain 64-bit trade sequence without a separate storage redesign.
+- `TradeId` is the full 64-bit physical identity. Only full zero means
+  "not assigned". The primary key retains biased Unix minutes and the low
+  32 bits; a different occupant is a conflict, not an update. Open v1
+  environments only with the [explicit history copier](history-migration.md).
 - `TradeRecord::apply_result_snapshot()` applies a normal TradeResult snapshot.
   It preserves request/account identity when the corresponding result fields
   are unspecified, but result-state fields are otherwise copied as-is.
@@ -681,6 +738,37 @@ Trade ID and result merge contract:
   so patch semantics must stay conservative near valid zero values.
 
 ## Storage Result Contract
+
+Local trade history differs from broker history. `find_records` uses exact
+selected millisecond bounds even for long-lived trades. AUTO and positive
+placement ranges can use the biased minute index; other timestamp fields
+may scan the entire table. There is no 24-hour expansion parameter. Local
+`TradeRecordQuery::selection` contains all predicates, including the time
+field, time zone and optional status projection. Zero bounds without a
+mode select all rows. Supplying bounds implies a half-open range; explicit
+NONE disables bounds and CLOSED includes both endpoints. Zero is the stored
+missing-time sentinel; local clock filters require a selected timestamp.
+Broker `TradeHistoryRequest` is unaffected.
+
+Raw history is the default. With `selection.fix_stale_status = true`,
+non-state predicates define the population and its latest terminal close.
+Stale copies may become CHECK_ERROR before state filters and paging. The
+original rows stay intact. See [local history queries](history-query.md)
+for migration, filters, ordering and batch semantics.
+
+Positive `unique_id` is a single-request lookup within a trade database.
+Use distinct UIDs or leave them zero for multiple trades of one `signal_id`.
+Conflicting UID ownership and ambiguous broker matches are errors, never
+instructions to replace the first candidate. Prefer explicit `trade_id` for
+updates. The broker fallback requires matching account, platform and account
+type. An inferred match also rejects contradictory known request or trade
+fields (including two different positive UIDs, signal IDs or directions).
+A compatible update can supply a previously unknown UID. For sparse history
+use [reconcile_history](history-query.md#broker-history), not replacement.
+Broker IDs are optional. A SIM command number alone is not a run identity.
+Use `find_records`
+rather than the vector convenience function whenever
+the distinction between an empty selection and a read failure matters.
 
 Storage services share common operation result DTOs:
 

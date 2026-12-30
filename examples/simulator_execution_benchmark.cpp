@@ -8,12 +8,17 @@ int main() {
     SimulatorPolicy policy;
     policy.symbols["EURUSD"] = {}; policy.allowed_expiry = {60, 60};
     policy.defaults.available = true;
-    policy.defaults.payout_ppm = 750000;
+    policy.defaults.payout = 0.75;
     policy.defaults.min_stake_minor = 1; policy.defaults.max_stake_minor = 10000;
     const auto snapshot = SimulatorPolicySnapshot::create(policy);
     if (!snapshot) return 1;
     for (const std::size_t count : {128u, 512u, 2048u}) {
-        SimulatorCore core({"benchmark", CurrencyType::USD, 2, 100000000}, {0, 0, 0, count},
+        SimulatorAccountConfig account;
+        account.account_id = "benchmark";
+        account.initial_balance_minor = 100000000;
+        SimulatorExecutionConfig execution;
+        execution.max_records = count;
+        SimulatorCore core(account, execution,
             *snapshot, SimulatorQuoteFixture({{"EURUSD", 0, 100}, {"EURUSD", 60000, 101}}));
         std::size_t callbacks = 0;
         std::int64_t callback_profit = 0;

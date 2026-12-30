@@ -4,8 +4,16 @@
 int main() {
     using namespace optionx;
     using namespace optionx::platforms;
-    SimulatorPolicy policy;
-    policy.defaults.payout_ppm = 750000;
+    simulator::Config config;
+    config.account.account_id = "paper-example";
+    config.account.currency = CurrencyType::USD;
+    config.account.money_decimals = 2;
+    config.account.initial_balance_minor = 100000;
+    config.execution.open_delay_ms = 150;
+    config.execution.response_delay_ms = 100;
+    config.execution.max_records = 8;
+    auto& policy = config.policy;
+    policy.defaults.payout = 0.75;
     policy.defaults.min_stake_minor = 100;
     policy.defaults.max_stake_minor = 10000;
     policy.defaults.max_active_global = 2;
@@ -15,7 +23,7 @@ int main() {
     policy.symbols["EURUSD"] = {};
     const auto validated = SimulatorPolicySnapshot::create(policy);
     if (!validated) return 1;
-    SimulatorCore core({"paper-example", CurrencyType::USD, 2, 100000}, {150, 100, 0, 8}, *validated,
+    SimulatorCore core(config.account, config.execution, *validated,
         SimulatorQuoteFixture({{"EURUSD", 150, 110000}, {"EURUSD", 60150, 110010},
                                {"EURUSD", 60400, 110010}, {"EURUSD", 120400, 110020}}));
     const auto print = [&core](const char* label) {

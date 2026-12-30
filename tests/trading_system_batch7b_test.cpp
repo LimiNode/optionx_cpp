@@ -160,15 +160,18 @@ TEST(TradingSystemBatch7B, RequestRejectsConflictingTemplateIdentities) {
     EXPECT_EQ(f.mapped().error, pm::MappingError::CURRENCY_MISMATCH);
 }
 
-TEST(TradingSystemBatch7B, ChecksPhysicalIdNarrowingBoundary) {
+TEST(TradingSystemBatch7B, PreservesFullPhysicalId) {
     Fixture f;
     const auto max = (std::numeric_limits<std::uint32_t>::max)();
     f.operation.trade_id = f.roster.members[0].trade_id =
         f.roster.reservation_bindings[0].trade_id = max;
     ASSERT_TRUE(f.mapped().succeeded());
     EXPECT_EQ(f.mapped().value->trade_id, max);
-    f.operation.trade_id = static_cast<std::uint64_t>(max) + 1;
-    EXPECT_EQ(f.mapped().error, pm::MappingError::ID_OUT_OF_RANGE);
+    const auto full = static_cast<std::uint64_t>(max) + 1;
+    f.operation.trade_id = f.roster.members[0].trade_id =
+        f.roster.reservation_bindings[0].trade_id = full;
+    ASSERT_TRUE(f.mapped().succeeded());
+    EXPECT_EQ(f.mapped().value->trade_id, full);
 }
 
 TEST(TradingSystemBatch7B, ChecksAccountIdNarrowingBoundary) {

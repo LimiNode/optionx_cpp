@@ -15,6 +15,7 @@
 #include "data/bars.hpp"
 #include "data/ticks.hpp"
 #include "data/trading.hpp"
+#include "data/simulator.hpp"
 #include "data/account.hpp"
 #include "data/bridge.hpp"
 #include "data/symbol.hpp"

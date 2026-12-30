@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "optionx_cpp/bridges/telegram.hpp"
+#include <optionx_cpp/bridges/telegram.hpp>
 
 namespace {
 
@@ -55,26 +55,26 @@ TEST(TelegramRawMessage, RejectsInvalidIdentityAndMedia) {
 TEST(TelegramParsedMessage, KeepsSignalsOutcomesAndDiagnosticsSeparate) {
     optionx::bridges::telegram::TelegramParsedMessage parsed;
     parsed.raw = make_message();
-    parsed.signals.push_back({
-        parsed.raw.message_identity(),
-        "EURUSD",
-        optionx::OrderType::BUY,
-        optionx::OptionType::SPRINT,
-        300,
-        0,
-        "morning",
-        parsed.raw.text,
-    });
-    parsed.outcomes.push_back({
-        parsed.raw.message_identity(),
-        parsed.raw.reply_to_message_identity(),
-        "EURUSD",
-        optionx::OrderType::BUY,
-        optionx::bridges::telegram::TelegramOutcomeResult::WIN,
-        0,
-        "morning",
-        "WIN",
-    });
+    auto& signal = parsed.signals.emplace_back();
+    signal.source_message_identity = parsed.raw.message_identity();
+    signal.source_date_ms = parsed.raw.date_ms;
+    signal.symbol = "EURUSD";
+    signal.order_type = optionx::OrderType::BUY;
+    signal.option_type = optionx::OptionType::SPRINT;
+    signal.duration = 300;
+    signal.signal_name = "morning";
+    signal.raw_text = parsed.raw.text;
+
+    auto& outcome = parsed.outcomes.emplace_back();
+    outcome.source_message_identity = parsed.raw.message_identity();
+    outcome.source_date_ms = parsed.raw.date_ms;
+    outcome.reply_to_message_identity = parsed.raw.reply_to_message_identity();
+    outcome.symbol = "EURUSD";
+    outcome.order_type = optionx::OrderType::BUY;
+    outcome.result = optionx::bridges::telegram::TelegramOutcomeResult::WIN;
+    outcome.martingale_step = 0;
+    outcome.signal_name = "morning";
+    outcome.raw_text = "WIN";
     parsed.diagnostics.push_back({
         "unmatched_expiry",
         "expiry was not recognized",
@@ -85,6 +85,10 @@ TEST(TelegramParsedMessage, KeepsSignalsOutcomesAndDiagnosticsSeparate) {
     ASSERT_EQ(parsed.signals.size(), 1u);
     ASSERT_EQ(parsed.outcomes.size(), 1u);
     ASSERT_EQ(parsed.diagnostics.size(), 1u);
+    EXPECT_EQ(parsed.signals.front().source_date_ms, parsed.raw.date_ms);
+    EXPECT_EQ(parsed.signals.front().raw_text, parsed.raw.text);
+    EXPECT_EQ(parsed.outcomes.front().source_date_ms, parsed.raw.date_ms);
+    EXPECT_EQ(parsed.outcomes.front().reply_to_message_identity, parsed.raw.reply_to_message_identity());
     EXPECT_EQ(parsed.signals.front().duration, 300u);
     EXPECT_EQ(parsed.outcomes.front().result,
               optionx::bridges::telegram::TelegramOutcomeResult::WIN);
