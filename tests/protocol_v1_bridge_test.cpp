@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -3193,6 +3194,41 @@ TEST(BridgeProtocolServerBridge, ShutdownRacingStartupLeavesNoRunningTransport) 
     }
 }
 
+TEST(BridgeProtocolServerBridge, NestedCallbackFramesUnwindPerThread) {
+    namespace proto = optionx::bridges::protocol_v1;
+    proto::BridgeProtocolServerBridge outer;
+    proto::BridgeProtocolServerBridge inner;
+    int calls = 0;
+    inner.on_status_update() = [&](const optionx::BridgeStatusUpdate&) {
+        EXPECT_TRUE(outer.inside_callback_for_test());
+        EXPECT_TRUE(inner.inside_callback_for_test());
+        std::thread observer([&] {
+            EXPECT_FALSE(outer.inside_callback_for_test());
+            EXPECT_FALSE(inner.inside_callback_for_test());
+        });
+        observer.join();
+        ++calls;
+        throw std::runtime_error("nested callback");
+    };
+    outer.on_status_update() = [&](const optionx::BridgeStatusUpdate&) {
+        EXPECT_TRUE(outer.inside_callback_for_test());
+        EXPECT_FALSE(inner.inside_callback_for_test());
+        inner.simulate_http_post_ready_start_failure_for_test("inner");
+        EXPECT_TRUE(outer.inside_callback_for_test());
+        EXPECT_FALSE(inner.inside_callback_for_test());
+    };
+    for (int i = 0; i < 16; ++i) {
+        std::thread worker([&] {
+            EXPECT_FALSE(outer.inside_callback_for_test());
+            outer.simulate_http_post_ready_start_failure_for_test("outer");
+            EXPECT_FALSE(outer.inside_callback_for_test());
+            EXPECT_FALSE(inner.inside_callback_for_test());
+        });
+        worker.join();
+    }
+    EXPECT_EQ(calls, 16);
+}
+
 TEST(BridgeProtocolServerBridge, StatusCallbackExceptionDoesNotStopLifecycle) {
     namespace proto = optionx::bridges::protocol_v1;
 
@@ -3208,6 +3244,41 @@ TEST(BridgeProtocolServerBridge, StatusCallbackExceptionDoesNotStopLifecycle) {
     EXPECT_NO_THROW(bridge.run());
     ASSERT_TRUE(wait_for_http_port(bridge));
     EXPECT_NO_THROW(bridge.shutdown());
+}
+
+TEST(BridgeProtocolServerBridge, ShutdownAtStartupCommitIsNotLost) {
+    namespace proto = optionx::bridges::protocol_v1;
+    auto config = test_config();
+    config.enable_websocket = false;
+    std::promise<void> commit;
+    std::promise<void> requested;
+    std::promise<void> stopped;
+    auto at_commit = commit.get_future();
+    auto shutdown_requested = requested.get_future();
+    auto shutdown_complete = stopped.get_future();
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
+
+    proto::BridgeProtocolServerBridge::TestHooks hooks;
+    hooks.before_running = [&] {
+        commit.set_value();
+        EXPECT_EQ(shutdown_requested.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    };
+    bridge.set_test_hooks(std::move(hooks));
+    bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
+        if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
+            EXPECT_EQ(at_commit.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+            bridge.shutdown();
+            requested.set_value();
+        } else if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
+            stopped.set_value();
+        }
+    };
+    bridge.run();
+    // A second owner shutdown would mask a lost callback request.
+    EXPECT_EQ(shutdown_complete.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(bridge.bound_http_port(), 0);
+    bridge.shutdown();
 }
 
 TEST(BridgeProtocolServerBridge, ShutdownCanBeRequestedFromStatusCallback) {
@@ -3243,30 +3314,32 @@ TEST(BridgeProtocolServerBridge, ShutdownFromServerStartedCallbackJoinsBeforeRes
         auto config = test_config();
         config.enable_websocket = false;
 
+        std::atomic<bool> first_start{true};
+        std::promise<unsigned short> shutdown_requested;
+        auto port = shutdown_requested.get_future();
         proto::BridgeProtocolServerBridge bridge;
         ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
 
-        std::atomic<int> started_port{0};
-        std::atomic<bool> requested_shutdown{false};
+        // Keep the slot stable across the restart: an asynchronous finalizer
+        // can still report SERVER_STOPPED after the transport has joined.
         bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
-            if (update.status == optionx::BridgeStatus::SERVER_STARTED &&
-                !requested_shutdown.exchange(true)) {
-                started_port.store(static_cast<int>(bridge.bound_http_port()));
+            if (update.status == optionx::BridgeStatus::SERVER_STARTED && first_start.exchange(false)) {
+                const auto started_port = bridge.bound_http_port();
                 bridge.shutdown();
+                shutdown_requested.set_value(started_port);
             }
         };
 
         bridge.run();
-        for (int i = 0; i < 500 && !requested_shutdown.load(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        // run() can return before SERVER_STARTED. Let the callback initiate
+        // shutdown before the owner joins it, or the bound port can be cleared.
+        const auto status = port.wait_for(std::chrono::seconds(5));
         bridge.shutdown();
 
-        ASSERT_TRUE(requested_shutdown.load());
-        const auto restart_port = static_cast<unsigned short>(started_port.load());
+        ASSERT_EQ(status, std::future_status::ready);
+        const auto restart_port = port.get();
         ASSERT_NE(restart_port, 0);
 
-        bridge.on_status_update() = {};
         config.http_port = restart_port;
         ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
         bridge.run();
@@ -3282,12 +3355,12 @@ TEST(BridgeProtocolServerBridge, StoppedCallbackShutdownIsNoopAndRunStartsNewGen
     auto config = test_config();
     config.enable_websocket = false;
 
-    proto::BridgeProtocolServerBridge bridge;
-    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
-
     std::atomic<int> started_callbacks{0};
     std::atomic<int> stopped_callbacks{0};
     std::atomic<bool> restarted_from_stopped{false};
+    std::atomic<bool> allow_restart{true};
+    proto::BridgeProtocolServerBridge bridge;
+    ASSERT_TRUE(bridge.configure(std::make_unique<proto::BridgeProtocolServerConfig>(config)));
     bridge.on_status_update() = [&](const optionx::BridgeStatusUpdate& update) {
         if (update.status == optionx::BridgeStatus::SERVER_STARTED) {
             const auto started = ++started_callbacks;
@@ -3297,7 +3370,7 @@ TEST(BridgeProtocolServerBridge, StoppedCallbackShutdownIsNoopAndRunStartsNewGen
         }
         if (update.status == optionx::BridgeStatus::SERVER_STOPPED) {
             const auto stopped = ++stopped_callbacks;
-            if (stopped == 1) {
+            if (stopped == 1 && allow_restart.load()) {
                 bridge.shutdown();
                 bridge.run();
                 restarted_from_stopped = true;
@@ -3312,6 +3385,8 @@ TEST(BridgeProtocolServerBridge, StoppedCallbackShutdownIsNoopAndRunStartsNewGen
          ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    // On a timeout, destructor shutdown must not start another generation.
+    allow_restart.store(false);
     ASSERT_TRUE(restarted_from_stopped.load());
     ASSERT_GE(started_callbacks.load(), 2);
     ASSERT_TRUE(wait_for_http_port(bridge));
@@ -3319,8 +3394,6 @@ TEST(BridgeProtocolServerBridge, StoppedCallbackShutdownIsNoopAndRunStartsNewGen
 
     EXPECT_EQ(started_callbacks.load(), 2);
     EXPECT_GE(stopped_callbacks.load(), 1);
-
-    bridge.on_status_update() = {};
 }
 
 int main(int argc, char** argv) {
